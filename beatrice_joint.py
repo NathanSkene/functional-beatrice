@@ -63,6 +63,8 @@ flags.DEFINE_string('rss_z_rescale', 'null',
 flags.DEFINE_list('neural_network', '10,200,10', 'Finemapping net hidden dims.')
 flags.DEFINE_list('prior_neural_network', '10,200,10', 'LassoNet prior hidden dims.')
 flags.DEFINE_float('prior_regularisation', 0.1255, 'L2 regularisation on the prior (p_0).')
+flags.DEFINE_boolean('prior_intercept', False,
+                     'Learn a separate LassoNet baseline logit. Use only without prior_mass.')
 flags.DEFINE_float('prior_mass', 0.0,
                    'Anchor each region\'s prior so sum(p_0) equals this. '
                    '1.0 reproduces published BEATRICE, whose prior is the '
@@ -141,6 +143,7 @@ def main(argv):
         'hierarchy_M': FLAGS.hierarchy_M,
         'n_causal': FLAGS.n_caus,
         'prior_mass': FLAGS.prior_mass,
+        'prior_intercept': FLAGS.prior_intercept,
         'posterior_completion': FLAGS.posterior_completion,
         'completion_seeds': FLAGS.completion_seeds,
         'completion_width': FLAGS.completion_width,

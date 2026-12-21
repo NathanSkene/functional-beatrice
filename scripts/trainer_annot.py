@@ -238,7 +238,7 @@ class LassoNetPrior(nn.Module):
     Reference: LeMeur et al., "LassoNet: A Neural Network with Feature Sparsity"
     """
 
-    def __init__(self, m, hidden_dims=[32, 16], M=10.0):
+    def __init__(self, m, hidden_dims=[32, 16], M=10.0, intercept=False):
         """
         Args:
             m: number of input annotations per variant
@@ -254,6 +254,9 @@ class LassoNetPrior(nn.Module):
         # Skip connection: direct path from input features to output
         # θ has shape (m, 1): one coefficient per annotation.
         self.skip = nn.Linear(m, n_out, bias=False)
+        # Zero initialization preserves the RNG stream and starting logits.
+        # This baseline is separate from annotation sparsity and hierarchy.
+        self.intercept = nn.Parameter(torch.zeros(())) if intercept else None
 
         # First hidden layer - weights constrained by hierarchy
         # W^(1) has shape (m, hidden_dims[0])
@@ -382,6 +385,11 @@ class LassoNetPrior(nn.Module):
         # consumer - imp_o, the Gumbel draws - unchanged, and the softmax below
         # is sigmoid(logit) up to its 1e-7 stabiliser.
         out = skip_out + hidden_out  # (bp, 1)
+        if self.intercept is not None:
+            out = out + self.intercept
+        if not self.training:
+            self.hidden_zero = not bool(torch.count_nonzero(hidden_out))
+            self.unannotated = int((X == 0).all(dim=1).sum().item())
         # Stash the identified logit for anchor_prior_mass. p_0 = sigmoid(logit)
         # pins only the prior's SHAPE; its total is unidentified, and when the
         # joint trainer anchors sum(p_0) it must renormalise in LOG space.
@@ -938,6 +946,8 @@ def main(options):
             if checkpoint.get('hidden_dims') != prior_neural_network_layers:
                 raise ValueError(f"Hidden dims mismatch: weights expect {checkpoint.get('hidden_dims')}, but config has {prior_neural_network_layers}")
 
+            if 'intercept' in checkpoint['state_dict']:
+                prior_network.intercept = nn.Parameter(prior_network.skip.weight.new_zeros(()))
             prior_network.load_state_dict(checkpoint['state_dict'])
             print("Prior network weights loaded successfully.")
 
@@ -1093,7 +1103,7 @@ def main(options):
             'n_annotations': v.shape[1],
             'hidden_dims': prior_neural_network_layers,
             'hierarchy_M': hierarchy_M,
-            'feature_importance': prior_network.feature_importance
+            'feature_importance': prior_network.feature_importance.tolist()
         }
         torch.save(checkpoint, weights_path)
         print(f"Prior network weights saved to: {weights_path}")

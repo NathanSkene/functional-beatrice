@@ -162,3 +162,25 @@ BEATRICE_DEVICE=cpu python scripts/test_rss_rescale.py
 The configuration tests compare to an independent Gaussian enumeration,
 vary visit order, exercise the null and isolated-signal cases and check
 that conditional search leaves the exported marginal probabilities alone.
+
+## Checking the annotation prior
+
+In joint fits, check the log for a warning about regions where the learned
+neural contribution is zero for every variant. If this happens under the
+default unanchored LassoNet, each variant with an all-zero annotation row
+has prior probability 0.5. This is a property of the prior, before seeing
+the locus likelihood. Report the optimizer seed and compare predeclared
+replicates, including those with warnings.
+
+For sensitivity analysis, pass `--prior_intercept` to `beatrice_joint.py`.
+This adds one shared, trainable baseline logit, initialized at zero and
+excluded from annotation sparsity and hierarchy constraints. The regularizer
+on the resulting probabilities still applies. This option requires the
+LassoNet head with no positive `--prior_mass`. It changes training and
+does not guarantee better calibration. The default model is unchanged.
+
+New checkpoints store feature importance as a list of numbers. The
+single-region annotation trainer recognizes an intercept in joint weights
+automatically and continues to train it. Use the same hidden dimensions.
+Run `BEATRICE_DEVICE=cpu python -m unittest scripts.test_prior_intercept`
+to check zero activations, initialization, model reload and option validation.
