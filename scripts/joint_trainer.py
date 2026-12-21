@@ -646,6 +646,9 @@ def run_joint(options):
     torch.manual_seed(_seed)
     import random; random.seed(_seed)
 
+    intercept = options.get('prior_intercept', False)
+    if intercept and (options['prior_head'] != 'lassonet' or options.get('prior_mass', 0) > 0):
+        raise ValueError('prior_intercept requires unanchored LassoNet')
     regions_cfg = options['regions']
     R = len(regions_cfg)
     if R == 0:
@@ -700,7 +703,7 @@ def run_joint(options):
         head_desc = "LinearPrior (shared logistic annotation prior)"
     else:
         prior_head = gpu(LassoNetPrior(m=m_annots, hidden_dims=prior_hidden,
-                                       M=hierarchy_M))
+                                       M=hierarchy_M, intercept=intercept))
         head_desc = (f"LassoNetPrior (shared, hidden={prior_hidden}, "
                      f"M={hierarchy_M}, one logit per variant)")
     print(f"[joint] {R} regions, {m_annots} annotations, head={head_desc}")
@@ -751,12 +754,16 @@ def run_joint(options):
 
     # --- per-region outputs: save res + generate credible sets --------------
     prior_head.eval()
+    zero_regions = unmarked = 0
     for r in reg:
         with torch.no_grad():
             _, _, _, p_0 = prior_head(r['v'], temp, 1)
             # This call is already per region, so last_logit needs no slicing.
             p_0 = anchor_prior_mass(p_0, options.get('prior_mass', 0.0),
                                     logit=getattr(prior_head, 'last_logit', None))
+        if getattr(prior_head, 'hidden_zero', False):
+            zero_regions += 1
+            unmarked += prior_head.unannotated
         add_singletons(r['memo'], r['Z'], r['LD'], r['N'], sigma_sq)
         mean_memo = reformat_memo(r['memo'], p_0)
         # Finish the partial sum BEFORE reading PIPs off it. `calculate_pip`
@@ -842,11 +849,17 @@ def run_joint(options):
         }
         gen_cred.main(gen_opts)
 
+    if zero_regions:
+        print(f"[joint] WARNING zero neural contribution in {zero_regions}/{R} regions, "
+              f"{unmarked} unannotated variants in these regions, "
+              f"intercept={intercept}, prior_mass={options.get('prior_mass', 0)}",
+              flush=True)
     # --- save the shared prior head (for inspection / reuse) ----------------
     if options.get('save_prior_weights'):
         ckpt = {'state_dict': prior_head.state_dict(),
                 'n_annotations': m_annots, 'hidden_dims': prior_hidden,
                 'hierarchy_M': hierarchy_M, 'prior_head': options['prior_head'],
-                'feature_importance': prior_head.feature_importance}
+                'prior_intercept': intercept,
+                'feature_importance': np.asarray(prior_head.feature_importance).tolist()}
         torch.save(ckpt, options['save_prior_weights'])
         print(f"[joint] saved shared prior head -> {options['save_prior_weights']}")
