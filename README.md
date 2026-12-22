@@ -1,6 +1,8 @@
 # Functional BEATRICE
 
 See [genome-wide inference](GENOME.md) for the optional sparse ABF posterior, neural prior export and full divergence calculation.
+Test with `BEATRICE_DEVICE=cpu python -m unittest scripts.test_genome_posterior` and `BEATRICE_DEVICE=cpu python scripts/test_rss_rescale.py`.
+
 
 Fine-mapping that learns the map from functional annotations to the prior
 probability of causality **jointly with the causal posterior**, rather than
