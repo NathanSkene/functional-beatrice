@@ -5,3 +5,6 @@ panels and identifiers from commits.
 For annotation head changes also run scripts.test_prior_intercept and check
 that a saved joint prior loads in the single-region trainer. Keep baseline
 changes opt-in pending independent evaluation on positive and null traits.
+Run scripts.test_genome_posterior for genome and objective changes. Check
+both extended manifests, keep the neural and averaged profiles distinct,
+and report the two-effect limit and any reuse of fitted neural priors.
