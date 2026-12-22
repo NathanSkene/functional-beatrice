@@ -1,5 +1,7 @@
 # Functional BEATRICE
 
+See [genome-wide inference](GENOME.md) for the optional sparse ABF posterior, neural prior export and full divergence calculation.
+
 Fine-mapping that learns the map from functional annotations to the prior
 probability of causality **jointly with the causal posterior**, rather than
 fixing that map in a separate upstream stage or constraining it to a
