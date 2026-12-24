@@ -129,13 +129,15 @@ def held_out_prior(blocks, flat=False):
     return result
 
 
-def run_manifest(path, sigma_sq):
+def run_manifest(path, sigma_sq, *, variances=None):
     """Strict extended joint manifest. Write PIPs and a no-annotation control."""
     frame = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
     required = ['z', 'LD', 'annot', 'target', 'N', 'chrom', 'df']
     if (list(frame) not in (required, required + ['odds'])
             or frame.empty or (frame == '').any().any()):
         raise ValueError('expected header z LD annot target N chrom df')
+    if variances is not None:
+        from scripts.effect_grid import grid_evidence, held_out_grid
     seen, targets, blocks, entries = set(), set(), {}, []
     profiles = {}
     if 'odds' in frame:
@@ -165,16 +167,25 @@ def run_manifest(path, sigma_sq):
                     or mean_odds <= 0 or (t.odds.to_numpy(float) <= 0).any()):
                 raise ValueError('misaligned or invalid prior odds')
             rel = t.odds.to_numpy(float) / mean_odds
-        block = evidence(z[1], ld, a.iloc[:, 1:], int(row.N), int(row.df), sigma_sq, rel)
+        args = (z[1], ld, a.iloc[:, 1:], int(row.N), int(row.df))
+        block = (evidence(*args, sigma_sq, rel) if variances is None else
+                 grid_evidence(*args, variances, rel))
         blocks.setdefault(row.chrom, []).append(block)
         entries.append((dest, row.chrom, z[0].to_numpy(), block))
-    priors = held_out_prior(blocks)
-    flat = None if profiles else held_out_prior(blocks, flat=True)
+    infer = held_out_prior if variances is None else held_out_grid
+    priors = infer(blocks)
+    flat = None if profiles else infer(blocks, flat=True)
     for dest, chrom, names, block in entries:
         p, empty = block.predict(priors[chrom])
         scores = dict(variant_names=names, pip=p)
-        diagnostics = dict(chrom=chrom, null_probability=empty, mass=p.sum(),
-                           prior_mean_odds=priors[chrom].sum(0) @ RATES)
+        diagnostics = dict(chrom=chrom, null_probability=empty, mass=p.sum())
+        if variances is None:
+            diagnostics['prior_mean_odds'] = priors[chrom].sum(0) @ RATES
+        else:
+            weights = np.exp(priors[chrom])
+            diagnostics['prior_mean_odds'] = weights.sum((0, 1)) @ RATES
+            for v, prob in zip(block.variances, weights.sum((1, 2))):
+                diagnostics[f'variance_weight_{v}'] = prob
         if flat is not None:
             scores['flat_pip'], diagnostics['flat_null_probability'] = block.predict(flat[chrom])
         dest.mkdir(exist_ok=True, parents=True)

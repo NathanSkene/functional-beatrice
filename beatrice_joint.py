@@ -39,6 +39,8 @@ FLAGS = flags.FLAGS
 flags.DEFINE_string('manifest', None, 'TSV of per-region z,LD,annot,target,N (one row per region).')
 flags.DEFINE_boolean('genome_pairs', False,
                      'Sparse genome-wide ABF inference on an extended manifest. No neural training.')
+flags.DEFINE_list('effect_variances', None,
+                  'Genome pairs only. Average over comma-separated positive effect variances.')
 flags.DEFINE_boolean('export_prior_odds', False,
                      'Write prior_odds.tsv per block for optional genome-wide rescoring.')
 flags.DEFINE_boolean('full_kl', False,
@@ -125,13 +127,16 @@ def _parse_manifest(path, default_N):
 
 
 def main(argv):
+    if FLAGS.effect_variances is not None and (
+            not FLAGS.genome_pairs or FLAGS['sigma_sq'].present):
+        raise ValueError('effect_variances requires genome_pairs without explicit sigma_sq')
     if FLAGS.genome_pairs:
         from scripts.genome_posterior import run_manifest
         supplied = [name for name in FLAGS if FLAGS[name].present and name not in
-                    ('manifest', 'sigma_sq', 'genome_pairs')]
+                    ('manifest', 'sigma_sq', 'genome_pairs', 'effect_variances')]
         if supplied:
             raise ValueError('unsupported options with --genome_pairs: ' + ', '.join(supplied))
-        run_manifest(FLAGS.manifest, FLAGS.sigma_sq)
+        run_manifest(FLAGS.manifest, FLAGS.sigma_sq, variances=FLAGS.effect_variances)
         return
     import scripts.joint_trainer as joint_trainer
     if FLAGS.prior_head not in ('lassonet', 'linear'):

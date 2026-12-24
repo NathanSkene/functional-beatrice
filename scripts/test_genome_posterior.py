@@ -12,7 +12,7 @@ from scripts.genome_posterior import evidence, held_out_prior, RATES, run_manife
 from scripts.joint_trainer import _bernoulli_kl
 
 
-def enumerate_small(z, r, x):
+def enumerate_small(z, r, x, variance=.0899):
     # Original multivariate normal densities, with Bernoulli support explicitly
     # renormalised after truncation. No reuse of pair or evidence code.
     z = np.asarray(z) * np.sqrt(39 / (38 + np.square(z)))
@@ -21,7 +21,7 @@ def enumerate_small(z, r, x):
     joint = []
     sets = [s for k in range(3) for s in combinations(range(len(z)), k)]
     mask = np.array([[j in s for j in range(len(z))] for s in sets])
-    bfs = np.array([pdf(r + 40*.0899*r[:, s] @ r[s, :]) / pdf(r) for s in sets])
+    bfs = np.array([pdf(r + 40*variance*r[:, s] @ r[s, :]) / pdf(r) for s in sets])
     for factor in [1., 4., .25]:
         row = []
         for rate in RATES:
