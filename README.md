@@ -257,3 +257,39 @@ Defaults for existing neural runs are preserved.
 Tests include independent multivariate normal enumeration, chromosome
 isolation, correlated and tied markers, sign flips, input alignment, invalid
 LD, a null model and unselected-variant gradients.
+
+### Uncertain effect sizes in genome mode
+
+The fixed Gaussian effect variance can strongly influence the inferred
+inclusion rate. On standardized data, if causal variants each have large
+effects, relatively few are needed to account for a given signal. For
+weak effects a single large variance can therefore give too little
+probability to causal variants across the genome.
+
+An optional sensitivity analysis averages over a prespecified variance grid.
+
+    BEATRICE_DEVICE=cpu python beatrice_joint.py --genome_pairs --manifest genome.tsv \
+        --effect_variances=0.0025,0.01,0.04,0.16
+
+Supply distinct, finite positive **variances**, in the units of
+`--sigma_sq`. The example uses effect standard deviations 0.05, 0.10,
+0.20 and 0.40. Do not combine the two options. Omitting the grid preserves
+the original fixed-variance calculation. Both manifest formats work.
+
+Each grid point is an alternative shared variance for the entire analysis.
+The prior gives each point equal weight, so the grid and spacing matter.
+Choose them before inspecting results. For each chromosome, infer the joint
+distribution of variance, profile and odds from all other chromosomes.
+Condition once on the target block, including its likelihood when averaging
+across variances. The diagnostic columns `variance_weight_*` give probabilities
+before that update for the primary profile or mixture. Neural weights learned
+on the scan can still reuse data. Runtime and storage of block summaries scale
+roughly linearly in the number of grid points.
+
+This option is experimental. The posterior count may remain sensitive to
+the assumed scales in weakly informative scans. The two-effect limit per
+block still applies. Compare error rates, exact causal recovery, null scans
+and ranking with a frozen fixed-scale control. A plausible total count
+alone cannot establish calibration.
+
+    BEATRICE_DEVICE=cpu python -m unittest scripts.test_effect_grid
