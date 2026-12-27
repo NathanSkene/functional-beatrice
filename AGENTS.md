@@ -12,3 +12,7 @@ For changes to effect-size averaging run scripts.test_effect_grid. Preserve
 one-point equivalence, cross-variance likelihood scales, exclusions by
 chromosome and joint conditioning. Check fixed and grid CLI runs with
 both manifest formats. A grid used in evaluation must be fixed in advance.
+For diffuse inference run scripts.test_diffuse and both extended manifest
+examples. Check exact small configurations, exchangeable proxies and chain
+disagreement. Distinguish externally specified prior mass from evidence
+of recovery. Retain null scans and avoid tuning on evaluation outcomes.

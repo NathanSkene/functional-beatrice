@@ -293,3 +293,48 @@ and ranking with a frozen fixed-scale control. A plausible total count
 alone cannot establish calibration.
 
     BEATRICE_DEVICE=cpu python -m unittest scripts.test_effect_grid
+
+## Diffuse posterior with external architecture assumptions (experimental)
+
+Use this separate CPU analysis for a genome partitioned into disjoint
+blocks when a two-effect limit would exclude plausible configurations.
+
+    python -m scripts.diffuse --manifest genome.tsv --fraction .001 \
+        --budget .30 --seed 728 --chains 4 --burn 60 --draws 120 --batch 64
+
+Use either extended genome manifest above, with new, empty target directories.
+The optional odds file supplies **relative** functional odds in marker order.
+Omitting it gives a flat prior. This command does no neural training. Use
+independently trained or cross-fitted weights to avoid counting the same
+phenotype twice. The annotation files are checked for alignment only.
+Check the order and allele orientation of unlabeled LD matrices independently.
+
+Both architecture inputs are required. The example values illustrate the
+scale. Set them independently of evaluation data and include a sensitivity
+analysis. For fraction q and M markers, a common shift in log odds makes
+the prior probabilities sum to Mq. Independent nonzero effects have
+variance budget / (Mq) in standardized units. The budget is the prior
+expected sum of squared effects. Under weak information a posterior total
+near Mq can occur even on null data. It cannot establish trait polygenicity.
+
+The approximate summary likelihood uses n = residual df + 2, score
+z = t sqrt((n-1)/(n-2+t²)), and z given effects b has mean sqrt(n) Rb
+and covariance R within each block. Supply signed marginal t statistics
+and matched residual LD. The model ignores cross-block LD. Each sweep
+refreshes all effects in random order and then relocates one randomly
+marked active effect per occupied block among all available positions,
+including its current position. This gives correlated proxies a chance
+to exchange support even when deleting the signal is improbable.
+
+Each target receives diffuse.csv with marginal pip, prior, posterior mean
+beta_std (including zeros), and chain_range, the largest minus smallest
+per-chain PIP estimate. PIPs and means average single-site conditional
+expectations. There are no credible sets. Check diffuse_settings.csv for
+per-block totals, seed and run parameters. Reproducibility requires the
+same batching and marker order. Large chain differences are a warning.
+Small differences cannot prove convergence. Check longer runs, repeat
+seeds and inspect alternate LD proxies before using any individual call.
+Never combine conditional PIPs across different assumptions as if they
+came from one calibrated model.
+
+    python -m unittest scripts.test_diffuse

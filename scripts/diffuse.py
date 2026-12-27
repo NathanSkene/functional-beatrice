@@ -1,0 +1,213 @@
+"""Uncapped RSS spike-and-slab inference conditional on external architecture inputs."""
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+
+def inclusion_prior(odds, fraction):
+    """Keep the fitted log-odds contrasts, adjusting one genome-wide intercept."""
+    x = np.asarray(odds, dtype=float)
+    if (x.ndim != 1 or not x.size or not 0 < fraction < 1
+            or not np.isfinite(x).all() or x.min() <= 0):
+        raise ValueError('expected positive finite relative odds and fraction in (0,1)')
+    logw = np.log(x)
+    target = np.log(fraction) - np.log1p(-fraction)
+    lo, hi = target - logw.max(), target - logw.min()
+    if lo == hi:
+        return np.full(x.shape, fraction)
+    for _ in range(58):
+        mid = .5 * (lo + hi)
+        probs = np.exp(-np.logaddexp(0., -mid - logw))
+        if probs.mean() < fraction:
+            lo = mid
+        else:
+            hi = mid
+    if probs.min() <= 0 or probs.max() >= 1:
+        raise ValueError('odds exceed supported numerical range')
+    return probs
+
+
+def check_ld(ld):
+    r = np.asarray(ld, dtype=float)
+    if (r.ndim != 2 or len(r) == 0 or len(r) != r.shape[1]
+            or not np.isfinite(r).all() or np.max(np.abs(r)) > 1 + 1e-7
+            or not np.allclose(r, r.T, atol=1e-7, rtol=0)
+            or not np.allclose(np.diag(r), 1., atol=1e-7, rtol=0)):
+        raise ValueError('LD must be a finite correlation matrix')
+    r = .5*(r+r.T)
+    np.fill_diagonal(r, 1.)
+    np.linalg.cholesky(r + np.eye(len(r))*1e-6)
+    return r
+
+
+def _relocate(u, residual, r, base, k, rng):
+    """Refresh one uniformly chosen active effect per nonempty block.
+
+    Augment the state with one marked active index. Given the remaining
+    active effects the number K is fixed, so the marking probability 1/K
+    cancels. The location distribution includes the old location, and
+    integrates out the marked coefficient. Single-site sweeps change K.
+    """
+    block, active = np.nonzero(u)
+    if not block.size:
+        return
+    rows, first, counts = np.unique(block, return_index=True, return_counts=True)
+    old = active[first + rng.integers(counts)]
+    residual[rows] += u[rows, old, None] * r[rows, old]
+    u[rows, old] = 0.
+    partial = residual[rows]
+    weights = base[rows] + .5*k[rows]*partial**2
+    weights[u[rows] != 0] = -np.inf
+    weights -= weights.max(axis=1, keepdims=True)
+    cdf = np.cumsum(np.exp(weights), axis=1)
+    cdf /= cdf[:, -1:]
+    new = (cdf <= rng.random((len(rows), 1))).sum(axis=1)
+    var = k[rows, 0]
+    effect = var*residual[rows, new]+np.sqrt(var)*rng.normal(size=len(rows))
+    u[rows, new] = effect
+    residual[rows] -= effect[:, None]*r[rows, new]
+
+
+def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
+    """Run independent chains over disjoint LD blocks in parallel.
+
+    t and prior have shape (blocks, markers), with prior=0 only for zero
+    padded entries. LD shape (blocks, markers, markers). slab is effect
+    variance on standardized residual genotypes. df is one value per block.
+    """
+    t, prior = np.asarray(t, float), np.asarray(prior, float)
+    df, ld = np.asarray(df, float), np.asarray(ld)
+    if (t.ndim != 2 or not t.size or t.shape != prior.shape
+            or ld.shape != (*t.shape, t.shape[1]) or df.shape != (len(t),)
+            or not np.isfinite(df).all() or (df < 1).any() or (df != np.floor(df)).any()
+            or not np.isfinite(t).all() or not np.isfinite(prior).all()
+            or (prior < 0).any() or (prior >= 1).any() or (prior.sum(1) <= 0).any()
+            or not np.isfinite(slab) or slab <= 0 or chains < 2 or burn < 0 or draws < 2):
+        raise ValueError('invalid inputs or chain settings')
+    # The sampler uses rows to update all correlated residuals after a draw.
+    # Allocate only one copy of LD, so callers can share read-only mappings.
+    r = np.zeros_like(ld, dtype=float)
+    for i in range(len(t)):
+        keep = prior[i] > 0
+        if np.any(t[i, ~keep] != 0):
+            raise ValueError('nonzero statistic in a padding position')
+        r[i][np.ix_(keep, keep)] = check_ld(ld[i][np.ix_(keep, keep)])
+    n = (df+2)[:, None]
+    z = np.sqrt(n-1)*t/np.hypot(np.sqrt(n-2), t)
+    # In score space u=sqrt(n)*beta. Conditional sampling variance of u
+    # given inclusion is k. Its conditional mean is k times the partial z.
+    k = n*slab/(1+n*slab)
+    with np.errstate(divide='ignore'):
+        base = np.log(prior)-np.log1p(-prior)-.5*np.log1p(n*slab)
+    pip, mean = np.zeros_like(z), np.zeros_like(z)
+    low, high = np.ones_like(z), np.zeros_like(z)
+    for stream in np.random.SeedSequence(seed).spawn(chains):
+        rng = np.random.default_rng(stream)
+        u, residual = np.zeros_like(z), z.copy()
+        p_sum, b_sum = np.zeros_like(z), np.zeros_like(z)
+        for sweep in range(burn+draws):
+            for j in rng.permutation(t.shape[1]):
+                x = residual[:, j] + u[:, j]
+                mu = k[:, 0]*x
+                logit = base[:, j]+.5*x*mu
+                p = np.exp(-np.logaddexp(0., -logit))
+                if sweep >= burn:
+                    p_sum[:, j] += p
+                    b_sum[:, j] += p*mu
+                new = np.zeros(len(t))
+                active = rng.random(len(t)) < p
+                new[active] = mu[active]+np.sqrt(k[active, 0])*rng.normal(size=active.sum())
+                delta = new-u[:, j]
+                changed = np.flatnonzero(delta)
+                if changed.size:
+                    residual[changed] -= r[changed, j]*delta[changed, None]
+                u[:, j] = new
+            _relocate(u, residual, r, base, k, rng)
+        avg = p_sum/draws
+        low = np.minimum(low, avg)
+        high = np.maximum(high, avg)
+        pip += avg/chains
+        mean += b_sum/(np.sqrt(n)*draws*chains)
+    if not np.isfinite(mean).all() or not np.isfinite(pip).all():
+        raise ArithmeticError('invalid posterior')
+    return pip, mean, high-low
+
+
+def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64):
+    """Use the genome_pairs manifest with flat or exported functional odds."""
+    df = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
+    cols = 'z LD annot target N chrom df'.split()
+    if (list(df) not in (cols, cols+['odds']) or df.empty or (df == '').any().any()
+            or not 0 < budget < 1 or batch < 1):
+        raise ValueError('invalid manifest, variance budget or batch size')
+    seen, targets, data = set(), set(), []
+    for row in df.itertuples(index=False):
+        dest = Path(row.target).resolve()
+        if dest in targets or (dest.exists() and any(dest.iterdir())):
+            raise ValueError('duplicate or nonempty target')
+        targets.add(dest)
+        z = pd.read_csv(row.z, sep=r'\s+', header=None, dtype={0: str}, keep_default_na=False)
+        a = pd.read_csv(row.annot, sep=r'\s+', header=None, dtype={0: str}, keep_default_na=False)
+        if (z.shape[1] != 2 or a.shape[1] < 2 or not a[0].equals(z[0])
+                or not z[0].is_unique or seen.intersection(z[0])
+                or not 1 <= int(row.df) <= int(row.N)-2):
+            raise ValueError('duplicate or misaligned markers or incompatible df')
+        seen.update(z[0])
+        odds = np.ones(len(z))
+        if 'odds' in df:
+            weight = pd.read_csv(row.odds, sep='\t', dtype={'variant_names': str},
+                                 keep_default_na=False)
+            if (list(weight) != ['variant_names', 'odds']
+                    or not weight.variant_names.equals(z[0])):
+                raise ValueError('invalid or misaligned functional odds')
+            odds = weight.odds.to_numpy(float)
+        data.append((row, z, odds))
+    prior = inclusion_prior(np.concatenate([d[2] for d in data]), fraction)
+    slab = budget / prior.sum()
+    outputs, offset = [], 0
+    seeds = np.random.SeedSequence(seed).spawn((len(data)+batch-1)//batch)
+    for first, stream in zip(range(0, len(data), batch), seeds):
+        part = data[first:first+batch]
+        width = max(len(d[1]) for d in part)
+        t = np.zeros((len(part), width))
+        r, prob = np.zeros((*t.shape, width)), np.zeros_like(t)
+        for j, (row, z, _) in enumerate(part):
+            m = len(z)
+            ld = (np.load(row.LD, allow_pickle=False) if row.LD.endswith('.npy')
+                  else np.loadtxt(row.LD, ndmin=2))
+            if ld.shape != (m, m):
+                raise ValueError('LD dimension does not match marker order')
+            t[j, :m], r[j, :m, :m] = z[1], ld
+            prob[j, :m] = prior[offset:offset+m]
+            offset += m
+        p, b, spread = fit_batch(t, r, prob, [int(d[0].df) for d in part], slab,
+                                 seed=stream.generate_state(4), chains=chains, burn=burn,
+                                 draws=draws)
+        for j, (row, z, _) in enumerate(part):
+            m = len(z)
+            frame = pd.DataFrame(dict(variant_names=z[0], prior=prob[j, :m], pip=p[j, :m],
+                                      beta_std=b[j, :m], chain_range=spread[j, :m]))
+            outputs.append((Path(row.target), frame))
+    for dest, frame in outputs:
+        dest.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(dest/'diffuse.csv', index=False)
+        pd.DataFrame([dict(fraction=fraction, variance_budget=budget, slab=slab, seed=seed,
+                           chains=chains, burn=burn, draws=draws, batch=batch,
+                           prior_mass=frame.prior.sum(), posterior_mass=frame.pip.sum(),
+                           max_chain_range=frame.chain_range.max())]).to_csv(
+                               dest/'diffuse_settings.csv', index=False)
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--manifest', required=True)
+    cli.add_argument('--fraction', required=True, type=float)
+    cli.add_argument('--budget', required=True, type=float)
+    cli.add_argument('--seed', required=True, type=int)
+    for name, default in [('chains', 4), ('burn', 60), ('draws', 120), ('batch', 64)]:
+        cli.add_argument('--'+name, type=int, default=default)
+    args = cli.parse_args()
+    run(args.manifest, args.fraction, args.budget, args.seed, args.chains, args.burn,
+        args.draws, args.batch)
