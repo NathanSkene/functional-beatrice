@@ -4,6 +4,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scripts.diffuse_move import refresh
+from scripts.diffuse_moments import moments, cross_fit
 
 
 def inclusion_prior(odds, fraction):
@@ -79,12 +81,14 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
     """
     t, prior = np.asarray(t, float), np.asarray(prior, float)
     df, ld = np.asarray(df, float), np.asarray(ld)
+    slab = np.asarray(slab, float)
     if (t.ndim != 2 or not t.size or t.shape != prior.shape
             or ld.shape != (*t.shape, t.shape[1]) or df.shape != (len(t),)
             or not np.isfinite(df).all() or (df < 1).any() or (df != np.floor(df)).any()
             or not np.isfinite(t).all() or not np.isfinite(prior).all()
             or (prior < 0).any() or (prior >= 1).any() or (prior.sum(1) <= 0).any()
-            or not np.isfinite(slab) or slab <= 0 or chains < 2 or burn < 0 or draws < 2):
+            or slab.shape not in ((), df.shape) or not np.isfinite(slab).all()
+            or (slab <= 0).any() or chains < 2 or burn < 0 or draws < 2):
         raise ValueError('invalid inputs or chain settings')
     # The sampler uses rows to update all correlated residuals after a draw.
     # Allocate only one copy of LD, so callers can share read-only mappings.
@@ -94,6 +98,7 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
         if np.any(t[i, ~keep] != 0):
             raise ValueError('nonzero statistic in a padding position')
         r[i][np.ix_(keep, keep)] = check_ld(ld[i][np.ix_(keep, keep)])
+    slab = slab.reshape(-1, 1)
     n = (df+2)[:, None]
     z = np.sqrt(n-1)*t/np.hypot(np.sqrt(n-2), t)
     # In score space u=sqrt(n)*beta. Conditional sampling variance of u
@@ -124,7 +129,10 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
                 if changed.size:
                     residual[changed] -= r[changed, j]*delta[changed, None]
                 u[:, j] = new
-            _relocate(u, residual, r, base, k, rng)
+            if sweep % 2:
+                refresh(u, residual, r, z, base, k, rng)
+            else:
+                _relocate(u, residual, r, base, k, rng)
         avg = p_sum/draws
         low = np.minimum(low, avg)
         high = np.maximum(high, avg)
@@ -135,13 +143,40 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
     return pip, mean, high-low
 
 
-def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64):
+def read_ld(row, m):
+    ld = (np.load(row.LD, allow_pickle=False) if row.LD.endswith('.npy')
+          else np.loadtxt(row.LD, ndmin=2))
+    if ld.shape != (m, m):
+        raise ValueError('LD dimension does not match marker order')
+    return ld
+
+
+def fitted_priors(estimates, odds, chrom):
+    """Recenter across all marker annotations, then keep each target slice."""
+    prior = np.zeros(len(odds))
+    if not estimates.status.eq('estimated').all():
+        raise ValueError('unresolved architecture, see chromosome diagnostics')
+    for key, estimate in estimates.iterrows():
+        keep = chrom == key
+        prior[keep] = inclusion_prior(odds, estimate.fraction)[keep]
+    if (prior == 0).any():
+        raise ValueError('missing chromosome estimate')
+    return prior
+
+
+def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
+        estimate=None):
     """Use the genome_pairs manifest with flat or exported functional odds."""
     df = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
     cols = 'z LD annot target N chrom df'.split()
     if (list(df) not in (cols, cols+['odds']) or df.empty or (df == '').any().any()
-            or not 0 < budget < 1 or batch < 1):
+            or batch < 1):
         raise ValueError('invalid manifest, variance budget or batch size')
+    if estimate is None:
+        if fraction is None or budget is None or not 0 < budget < 1:
+            raise ValueError('supply both fraction and budget or use estimate')
+    elif fraction is not None or budget is not None or df.df.nunique() != 1:
+        raise ValueError('estimation requires common df and no fixed architecture')
     seen, targets, data = set(), set(), []
     for row in df.itertuples(index=False):
         dest = Path(row.target).resolve()
@@ -164,8 +199,21 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64):
                 raise ValueError('invalid or misaligned functional odds')
             odds = weight.odds.to_numpy(float)
         data.append((row, z, odds))
-    prior = inclusion_prior(np.concatenate([d[2] for d in data]), fraction)
-    slab = budget / prior.sum()
+    odds = np.concatenate([d[2] for d in data])
+    if estimate is None:
+        prior = inclusion_prior(odds, fraction)
+        params = {c: (fraction, budget) for c in df.chrom}
+    else:
+        by_chrom = {}
+        for row, z, _ in data:
+            ld = check_ld(read_ld(row, len(z)))
+            block = moments(z[1].to_numpy(float), ld, int(row.df))
+            by_chrom[row.chrom] = by_chrom.get(row.chrom, 0) + block
+        estimates = cross_fit(by_chrom, int(df.df.iloc[0]))
+        estimates.to_csv(estimate, mode='x')
+        chrom = np.repeat(df.chrom.to_numpy(), [len(d[1]) for d in data])
+        prior = fitted_priors(estimates, odds, chrom)
+        params = {c: (e.fraction, e.budget) for c, e in estimates.iterrows()}
     outputs, offset = [], 0
     seeds = np.random.SeedSequence(seed).spawn((len(data)+batch-1)//batch)
     for first, stream in zip(range(0, len(data), batch), seeds):
@@ -175,13 +223,11 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64):
         r, prob = np.zeros((*t.shape, width)), np.zeros_like(t)
         for j, (row, z, _) in enumerate(part):
             m = len(z)
-            ld = (np.load(row.LD, allow_pickle=False) if row.LD.endswith('.npy')
-                  else np.loadtxt(row.LD, ndmin=2))
-            if ld.shape != (m, m):
-                raise ValueError('LD dimension does not match marker order')
-            t[j, :m], r[j, :m, :m] = z[1], ld
+            t[j, :m], r[j, :m, :m] = z[1], read_ld(row, m)
             prob[j, :m] = prior[offset:offset+m]
             offset += m
+        settings = [params[row.chrom] for row, _, _ in part]
+        slab = np.array([v/(q*len(odds)) for q, v in settings])
         p, b, spread = fit_batch(t, r, prob, [int(d[0].df) for d in part], slab,
                                  seed=stream.generate_state(4), chains=chains, burn=burn,
                                  draws=draws)
@@ -189,8 +235,8 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64):
             m = len(z)
             frame = pd.DataFrame(dict(variant_names=z[0], prior=prob[j, :m], pip=p[j, :m],
                                       beta_std=b[j, :m], chain_range=spread[j, :m]))
-            outputs.append((Path(row.target), frame))
-    for dest, frame in outputs:
+            outputs.append((Path(row.target), frame, *settings[j], slab[j]))
+    for dest, frame, fraction, budget, slab in outputs:
         dest.mkdir(parents=True, exist_ok=True)
         frame.to_csv(dest/'diffuse.csv', index=False)
         pd.DataFrame([dict(fraction=fraction, variance_budget=budget, slab=slab, seed=seed,
@@ -203,11 +249,12 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--manifest', required=True)
-    cli.add_argument('--fraction', required=True, type=float)
-    cli.add_argument('--budget', required=True, type=float)
+    cli.add_argument('--fraction', type=float)
+    cli.add_argument('--budget', type=float)
+    cli.add_argument('--estimate', metavar='DIAGNOSTICS_CSV')
     cli.add_argument('--seed', required=True, type=int)
     for name, default in [('chains', 4), ('burn', 60), ('draws', 120), ('batch', 64)]:
         cli.add_argument('--'+name, type=int, default=default)
     args = cli.parse_args()
     run(args.manifest, args.fraction, args.budget, args.seed, args.chains, args.burn,
-        args.draws, args.batch)
+        args.draws, args.batch, args.estimate)

@@ -16,3 +16,6 @@ For diffuse inference run scripts.test_diffuse and both extended manifest
 examples. Check exact small configurations, exchangeable proxies and chain
 disagreement. Distinguish externally specified prior mass from evidence
 of recovery. Retain null scans and avoid tuning on evaluation outcomes.
+Run scripts.test_diffuse_estimation for architecture or sampler changes.
+Verify held-out chromosome independence, unresolved scans, multi-block
+residual updates and agreement with Gaussian enumeration under high LD.

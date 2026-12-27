@@ -294,7 +294,7 @@ alone cannot establish calibration.
 
     BEATRICE_DEVICE=cpu python -m unittest scripts.test_effect_grid
 
-## Diffuse posterior with external architecture assumptions (experimental)
+## Diffuse posterior (experimental)
 
 Use this separate CPU analysis for a genome partitioned into disjoint
 blocks when a two-effect limit would exclude plausible configurations.
@@ -309,7 +309,7 @@ independently trained or cross-fitted weights to avoid counting the same
 phenotype twice. The annotation files are checked for alignment only.
 Check the order and allele orientation of unlabeled LD matrices independently.
 
-Both architecture inputs are required. The example values illustrate the
+In fixed mode both architecture inputs are required. The example values illustrate the
 scale. Set them independently of evaluation data and include a sensitivity
 analysis. For fraction q and M markers, a common shift in log odds makes
 the prior probabilities sum to Mq. Independent nonzero effects have
@@ -325,6 +325,15 @@ refreshes all effects in random order and then relocates one randomly
 marked active effect per occupied block among all available positions,
 including its current position. This gives correlated proxies a chance
 to exchange support even when deleting the signal is improbable.
+Alternate sweeps use a joint update in place of relocation. Mark one
+of K occupied positions or a blank uniformly. Given the h remaining
+positions, integrate out their coefficients. Weight each available
+position by its prior odds times its conditional Bayes factor divided
+by h+2. A blank has weight 1/(h+1) when h>0. Draw all coefficients
+jointly given the chosen positions. This update leaves empty blocks
+and conditioning sets larger than 12 unchanged for efficiency. The
+single-site sweeps still allow any number of signals. Seeded draws
+differ from the first experimental sampler.
 
 Each target receives diffuse.csv with marginal pip, prior, posterior mean
 beta_std (including zeros), and chain_range, the largest minus smallest
@@ -338,3 +347,40 @@ Never combine conditional PIPs across different assumptions as if they
 came from one calibrated model.
 
     python -m unittest scripts.test_diffuse
+
+### Estimating the architecture from other chromosomes
+
+    python -m scripts.diffuse --manifest genome.tsv --estimate folds.csv --seed 728
+
+Use this alternative only on unselected genome-wide blocks with common
+residual df, matched LD and consistent chromosome labels. Use at least
+four chromosomes and a new diagnostics path. Omit both fixed inputs.
+The estimator works with flat or externally trained relative odds.
+It assumes homogeneous, independent spike-and-Gaussian effects to
+estimate the overall scale, even if the downstream prior uses annotations.
+Highly concentrated effects, LD-dependent enrichment, varying sample
+sizes, confounding or incorrect LD can invalidate those assumptions.
+
+For each target, omit that chromosome. Write L2 and L4 for the row sums
+of R squared and raised to the fourth power elementwise. With M markers,
+variance budget V, a = nV/M and b = a²(1/q − 1), the model implies
+
+    E[z² − 1] = a L2
+    E[z⁴ − 6z² + 3] / 3 = a² L2² + b L4
+
+Solve the summed equations in order on the training chromosomes. Estimate
+uncertainty by leaving out one more chromosome at a time. Require positive
+a and b above three jackknife standard errors with interior estimates in
+all training deletions, including 0 < V < 1. This heuristic detects weak
+information. It provides neither a formal null test nor uncertainty
+intervals for PIPs. The output uses plug-in q and V, conditional on a
+shared non-null architecture. The diagnostic b is recorded as cumulant_scale.
+
+If any target fails, the command writes the diagnostics with unresolved
+rows, exits with an error and writes no variant results. In benchmarks,
+record the abstention and coverage. Do not impute zeros. For a resolved
+fit each chromosome uses its own training-only estimates, even across
+batch boundaries. The diagnostics include the raw moment estimates, which
+may lie outside the parameter space when information is weak.
+
+    python -m unittest scripts.test_diffuse_estimation
