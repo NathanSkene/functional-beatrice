@@ -11,6 +11,7 @@ def refresh(u, residual, r, z, base, k, rng):
     The empty configuration is outside this kernel and is reached by
     the single-site sweeps. All updates here preserve the same posterior.
     """
+    k = np.broadcast_to(k, u.shape)
     block, col = np.nonzero(u)
     if not block.size:
         return
@@ -33,7 +34,7 @@ def refresh(u, residual, r, z, base, k, rng):
         if h:
             cross = r[i[:, None], keep]
             gram = cross[a[:, None, None], np.arange(h)[None, :, None], keep[:, None, :]]
-            cov = np.linalg.inv(gram+(precision-1)[:, :, None]*np.eye(h))
+            cov = np.linalg.inv(gram+(precision[a[:, None], keep]-1)[:, :, None]*np.eye(h))
             proj = cov @ cross
             precision = precision - np.sum(proj*cross, axis=1)
             partial -= np.einsum('ij,ijk->ik', z[i[:, None], keep], proj)
@@ -48,7 +49,7 @@ def refresh(u, residual, r, z, base, k, rng):
         pos = (cdf <= rng.random((len(i), 1))).sum(axis=1)
         empty = pos == u.shape[1]
         pos[empty] = 0
-        var = 1/precision[a, pos if h else np.zeros_like(pos)]
+        var = 1/precision[a, pos]
         added = partial[a, pos]*var+np.sqrt(var)*rng.normal(size=len(i))
         added[empty] = 0
         u[i] = 0

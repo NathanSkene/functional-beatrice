@@ -384,3 +384,38 @@ batch boundaries. The diagnostics include the raw moment estimates, which
 may lie outside the parameter space when information is weak.
 
     python -m unittest scripts.test_diffuse_estimation
+
+### Unequal coverage in Gaussian meta-analysis
+
+For independently sampled cohorts with known coverage and shared LD,
+the diffuse command accepts an alternative score manifest. Include the
+column `information` immediately after `df` and before optional `odds`.
+Each entry points to a TSV with columns `variant_names` and `information`
+in exact marker order. Use this format only for **transformed** Gaussian
+scores with matching normalized information matrices. Supplying a list
+of sample sizes alongside the raw z scores does not correct the likelihood.
+
+For example, let N[j,c] be zero or the full size of independent cohort c
+and n[j] the row sum. Assume standardized genotypes and effects with
+shared population LD R. Set W[j,c] = sqrt(N[j,c] / n[j]). The raw
+sample-size-weighted scores have design A = diag(sqrt(n)) R and noise
+covariance C = R multiplied elementwise by W Wᵀ. Then form
+
+    H = Aᵀ solve(C, A)
+    h = Aᵀ solve(C, z_raw)
+    S = diag(sqrt(diag(H)))
+
+Use S⁻¹ h in the z file, S⁻¹ H S⁻¹ in the LD file and diag(H) in the
+information file. Use a common reference N and df = N minus two. The
+score mode skips the t adjustment. The sampler works on coefficients
+S beta and returns posterior means on the original standardized scale.
+Cross-fitted moments weight each LD column by its information on the
+reference scale. The output setting score_information records this mode.
+
+The paired implementation in the fine-mapping benchmark is
+`scripts/arena/overlap.py`. It requires positive definite shared LD.
+This model cannot infer unknown sample overlap, ancestry-specific LD
+or heterogeneous effects. Only use cohort information compatible with
+the score construction. Keep the no-coverage stress test separate.
+
+    python -m unittest scripts.test_diffuse_information

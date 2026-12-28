@@ -3,10 +3,16 @@ import numpy as np
 import pandas as pd
 
 
-def moments(t, r, df):
+def moments(t, r, df, information=None):
     """Additive block statistics for LD-adjusted second and fourth moments."""
-    z2 = (df+1)*np.square(t)/(df+np.square(t))
-    rr = np.square(r)
+    if information is None:
+        z2 = (df+1)*np.square(t)/(df+np.square(t))
+        rr = np.square(r)
+    else:
+        # z_i has signal sum_j r_ij sqrt(I_j) beta_j. The common
+        # reference n cancels when recovering q and the variance budget.
+        z2 = np.square(t)
+        rr = np.square(r)*(np.asarray(information)/(df+2))
     l2 = rr.sum(axis=1)
     return np.array([len(t), l2.sum(), l2@l2, (rr*rr).sum(),
                      (z2-1).sum(), (z2*z2-6*z2+3).sum()/3])

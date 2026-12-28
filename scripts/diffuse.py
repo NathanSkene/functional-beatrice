@@ -66,18 +66,20 @@ def _relocate(u, residual, r, base, k, rng):
     cdf = np.cumsum(np.exp(weights), axis=1)
     cdf /= cdf[:, -1:]
     new = (cdf <= rng.random((len(rows), 1))).sum(axis=1)
-    var = k[rows, 0]
+    var = k[rows, new]
     effect = var*residual[rows, new]+np.sqrt(var)*rng.normal(size=len(rows))
     u[rows, new] = effect
     residual[rows] -= effect[:, None]*r[rows, new]
 
 
-def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
+def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, information=None):
     """Run independent chains over disjoint LD blocks in parallel.
 
     t and prior have shape (blocks, markers), with prior=0 only for zero
     padded entries. LD shape (blocks, markers, markers). slab is effect
     variance on standardized residual genotypes. df is one value per block.
+    With information, t holds Gaussian score statistics, LD is the
+    normalized information matrix and information holds its raw diagonal.
     """
     t, prior = np.asarray(t, float), np.asarray(prior, float)
     df, ld = np.asarray(df, float), np.asarray(ld)
@@ -100,7 +102,14 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
         r[i][np.ix_(keep, keep)] = check_ld(ld[i][np.ix_(keep, keep)])
     slab = slab.reshape(-1, 1)
     n = (df+2)[:, None]
-    z = np.sqrt(n-1)*t/np.hypot(np.sqrt(n-2), t)
+    if information is None:
+        z = np.sqrt(n-1)*t/np.hypot(np.sqrt(n-2), t)
+        n = np.broadcast_to(n, z.shape)
+    else:
+        z = t
+        n = np.asarray(information, float)
+        if n.shape != z.shape or not np.isfinite(n).all() or (n <= 0).any():
+            raise ValueError('expected positive per-marker information')
     # In score space u=sqrt(n)*beta. Conditional sampling variance of u
     # given inclusion is k. Its conditional mean is k times the partial z.
     k = n*slab/(1+n*slab)
@@ -115,7 +124,7 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
         for sweep in range(burn+draws):
             for j in rng.permutation(t.shape[1]):
                 x = residual[:, j] + u[:, j]
-                mu = k[:, 0]*x
+                mu = k[:, j]*x
                 logit = base[:, j]+.5*x*mu
                 p = np.exp(-np.logaddexp(0., -logit))
                 if sweep >= burn:
@@ -123,7 +132,7 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120):
                     b_sum[:, j] += p*mu
                 new = np.zeros(len(t))
                 active = rng.random(len(t)) < p
-                new[active] = mu[active]+np.sqrt(k[active, 0])*rng.normal(size=active.sum())
+                new[active] = mu[active]+np.sqrt(k[active, j])*rng.normal(size=active.sum())
                 delta = new-u[:, j]
                 changed = np.flatnonzero(delta)
                 if changed.size:
@@ -169,6 +178,9 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
     """Use the genome_pairs manifest with flat or exported functional odds."""
     df = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
     cols = 'z LD annot target N chrom df'.split()
+    score_mode = 'information' in df
+    if score_mode:
+        cols.append('information')
     if (list(df) not in (cols, cols+['odds']) or df.empty or (df == '').any().any()
             or batch < 1):
         raise ValueError('invalid manifest, variance budget or batch size')
@@ -177,7 +189,7 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
             raise ValueError('supply both fraction and budget or use estimate')
     elif fraction is not None or budget is not None or df.df.nunique() != 1:
         raise ValueError('estimation requires common df and no fixed architecture')
-    seen, targets, data = set(), set(), []
+    seen, targets, data, info = set(), set(), [], {}
     for row in df.itertuples(index=False):
         dest = Path(row.target).resolve()
         if dest in targets or (dest.exists() and any(dest.iterdir())):
@@ -190,6 +202,16 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
                 or not 1 <= int(row.df) <= int(row.N)-2):
             raise ValueError('duplicate or misaligned markers or incompatible df')
         seen.update(z[0])
+        if score_mode:
+            values = pd.read_csv(row.information, sep='\t', dtype={'variant_names': str},
+                                 keep_default_na=False)
+            if (list(values) != ['variant_names', 'information']
+                    or not values.variant_names.equals(z[0])):
+                raise ValueError('misaligned information')
+            v = values.information.to_numpy(float)
+            if not np.isfinite(v).all() or (v <= 0).any():
+                raise ValueError('invalid information')
+            info[row.target] = v
         odds = np.ones(len(z))
         if 'odds' in df:
             weight = pd.read_csv(row.odds, sep='\t', dtype={'variant_names': str},
@@ -207,7 +229,7 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         by_chrom = {}
         for row, z, _ in data:
             ld = check_ld(read_ld(row, len(z)))
-            block = moments(z[1].to_numpy(float), ld, int(row.df))
+            block = moments(z[1].to_numpy(float), ld, int(row.df), info.get(row.target))
             by_chrom[row.chrom] = by_chrom.get(row.chrom, 0) + block
         estimates = cross_fit(by_chrom, int(df.df.iloc[0]))
         estimates.to_csv(estimate, mode='x')
@@ -220,17 +242,20 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         part = data[first:first+batch]
         width = max(len(d[1]) for d in part)
         t = np.zeros((len(part), width))
+        diagonal = np.ones_like(t) if score_mode else None
         r, prob = np.zeros((*t.shape, width)), np.zeros_like(t)
         for j, (row, z, _) in enumerate(part):
             m = len(z)
             t[j, :m], r[j, :m, :m] = z[1], read_ld(row, m)
+            if score_mode:
+                diagonal[j, :m] = info[row.target]
             prob[j, :m] = prior[offset:offset+m]
             offset += m
         settings = [params[row.chrom] for row, _, _ in part]
         slab = np.array([v/(q*len(odds)) for q, v in settings])
         p, b, spread = fit_batch(t, r, prob, [int(d[0].df) for d in part], slab,
                                  seed=stream.generate_state(4), chains=chains, burn=burn,
-                                 draws=draws)
+                                 draws=draws, information=diagonal)
         for j, (row, z, _) in enumerate(part):
             m = len(z)
             frame = pd.DataFrame(dict(variant_names=z[0], prior=prob[j, :m], pip=p[j, :m],
@@ -241,7 +266,7 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         frame.to_csv(dest/'diffuse.csv', index=False)
         pd.DataFrame([dict(fraction=fraction, variance_budget=budget, slab=slab, seed=seed,
                            chains=chains, burn=burn, draws=draws, batch=batch,
-                           prior_mass=frame.prior.sum(), posterior_mass=frame.pip.sum(),
+                           score_information=score_mode, prior_mass=frame.prior.sum(), posterior_mass=frame.pip.sum(),
                            max_chain_range=frame.chain_range.max())]).to_csv(
                                dest/'diffuse_settings.csv', index=False)
 
