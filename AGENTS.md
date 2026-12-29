@@ -19,6 +19,8 @@ of recovery. Retain null scans and avoid tuning on evaluation outcomes.
 Run scripts.test_diffuse_estimation for architecture or sampler changes.
 Verify held-out chromosome independence, unresolved scans, multi-block
 residual updates and agreement with Gaussian enumeration under high LD.
+For fold centring run scripts.test_fold_odds and perturb the other folds
+while checking the target prior and within-fold odds ratios.
 Run scripts.test_diffuse_information after changing score mode. Verify
 full-coverage equivalence, unequal marker information in all moves,
 ID alignment and direct enumeration under the raw cohort likelihood.
