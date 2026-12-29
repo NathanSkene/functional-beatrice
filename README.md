@@ -433,3 +433,33 @@ logistic evaluations. Each bisection step restores marker order before
 computing the mean. This preserves the genome-wide prior mass and avoids
 a change of reduction order. Continuous annotations still work. No change
 to the chain lengths or convergence diagnostics is required.
+
+### Optional compiled sweep for diffuse inference
+
+The single-site loop in `scripts.diffuse` has an opt-in Cython backend.
+It uses typed views of the existing arrays and reuses work vectors across
+markers. NumPy still evaluates the logistic probabilities and supplies
+the uniform and normal draws. Every site updates the residual before the
+next site is visited. Permutations, burn-in, relocation,
+joint refreshes and posterior summaries stay in the Python driver.
+
+For a local build in a project environment with GCC or Clang, run from
+the repository root
+
+    python -m pip install "Cython>=3.2,<4" setuptools
+    python build_sweep.py build_ext --inplace
+    BEATRICE_SWEEP=cython python -m unittest scripts.test_diffuse_sweep \
+        scripts.test_diffuse scripts.test_diffuse_estimation scripts.test_diffuse_information
+
+Prefix the usual `python -m scripts.diffuse` command with
+`BEATRICE_SWEEP=cython` to select the compiled loop. With the variable
+unset or set to `python`, the original implementation runs without a
+compiler. An explicit request for an unavailable extension raises an
+error. The option affects only the diffuse sampler.
+
+Rebuild with `--force` after changing Python or the compiler. Keep the
+strict floating-point flags in the build script. Run the differential
+tests in each new environment, including after changing NumPy. They
+compare residuals, active sites, RNG state and posterior moments with
+the Python path and check small models by enumeration. Compare seeded
+results with identical batch size and numerical libraries.
