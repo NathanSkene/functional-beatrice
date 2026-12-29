@@ -6,13 +6,31 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from scripts.diffuse import fit_batch, fitted_priors, run
+from scripts.diffuse import fit_batch, fitted_priors, inclusion_prior, run
 from scripts.diffuse_moments import cross_fit, moments
 from scripts.diffuse_move import refresh
 from scripts.test_diffuse import direct
 
 
 class TestEstimation(unittest.TestCase):
+    def test_repeated_odds_and_unique_tail(self):
+        rng = np.random.default_rng(51)
+        chrom = rng.integers(1, 5, 3073)
+        estimates = pd.DataFrame({'status': 'estimated',
+                                  'fraction': [1e-5, .01, .24, .76]}, index=range(1, 5))
+        few = rng.choice([.12, .5, 1., 4., 15.], len(chrom))
+        for odds in (few, np.ones(len(chrom)), np.exp(rng.normal(size=len(chrom))),
+                     np.r_[few[:1024], rng.uniform(.1, .8, len(chrom)-1024)]):
+            result = fitted_priors(estimates, odds, chrom)
+            for key, rate in estimates.fraction.items():
+                original = inclusion_prior(odds, rate)
+                np.testing.assert_array_equal(result[chrom == key], original[chrom == key])
+                self.assertAlmostEqual(original.mean(), rate)
+        for bad in (0., -1., np.nan, np.inf):
+            few[-1] = bad
+            with self.assertRaises(ValueError):
+                fitted_priors(estimates, few, chrom)
+
     def test_recover_and_exclude(self):
         # Construct exact expected score moments by mixing Bernoulli
         # configurations, using E[z^4 | S] = 3 Var(z | S)^2.

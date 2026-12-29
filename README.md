@@ -419,3 +419,17 @@ or heterogeneous effects. Only use cohort information compatible with
 the score construction. Keep the no-coverage stress test separate.
 
     python -m unittest scripts.test_diffuse_information
+
+### Runtime and reproducibility of diffuse fits
+
+Single-site updates still take a uniform draw for every block and marker.
+When no block draws a nonzero coefficient, only previously occupied rows
+need a residual update. The normal draws, permutation and joint moves
+keep their original order. The sampler still accumulates probabilities at
+inactive sites, including sites where a coefficient was never drawn.
+
+When fitting chromosome-specific intercepts, repeated log odds share
+logistic evaluations. Each bisection step restores marker order before
+computing the mean. This preserves the genome-wide prior mass and avoids
+a change of reduction order. Continuous annotations still work. No change
+to the chain lengths or convergence diagnostics is required.

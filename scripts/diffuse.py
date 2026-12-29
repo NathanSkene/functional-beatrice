@@ -14,14 +14,23 @@ def inclusion_prior(odds, fraction):
     if (x.ndim != 1 or not x.size or not 0 < fraction < 1
             or not np.isfinite(x).all() or x.min() <= 0):
         raise ValueError('expected positive finite relative odds and fraction in (0,1)')
-    logw = np.log(x)
+    return _intercept(np.log(x), fraction)
+
+
+def _intercept(logw, fraction, inverse=None):
+    if not 0 < fraction < 1:
+        raise ValueError('expected fraction in (0,1)')
     target = np.log(fraction) - np.log1p(-fraction)
     lo, hi = target - logw.max(), target - logw.min()
     if lo == hi:
-        return np.full(x.shape, fraction)
+        return np.full(logw.shape if inverse is None else inverse.shape, fraction)
     for _ in range(58):
         mid = .5 * (lo + hi)
         probs = np.exp(-np.logaddexp(0., -mid - logw))
+        # Expand before reducing. A weighted sum of unique values can
+        # round differently near the final bisection steps.
+        if inverse is not None:
+            probs = probs[inverse]
         if probs.mean() < fraction:
             lo = mid
         else:
@@ -130,14 +139,23 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, inf
                 if sweep >= burn:
                     p_sum[:, j] += p
                     b_sum[:, j] += p*mu
+                # Most sites have no coefficient before or after the draw.
+                # Keep the uniform stream and only draw normals for active rows.
+                old = u[:, j]
+                active = (rng.random(len(t)) < p).nonzero()[0]
+                if not active.size:
+                    changed = old.nonzero()[0]
+                    if changed.size:
+                        residual[changed] += r[changed, j]*old[changed, None]
+                        old[changed] = 0.
+                    continue
                 new = np.zeros(len(t))
-                active = rng.random(len(t)) < p
-                new[active] = mu[active]+np.sqrt(k[active, j])*rng.normal(size=active.sum())
-                delta = new-u[:, j]
-                changed = np.flatnonzero(delta)
+                new[active] = mu[active]+np.sqrt(k[active, j])*rng.normal(size=active.size)
+                delta = new-old
+                changed = delta.nonzero()[0]
                 if changed.size:
                     residual[changed] -= r[changed, j]*delta[changed, None]
-                u[:, j] = new
+                old[:] = new
             if sweep % 2:
                 refresh(u, residual, r, z, base, k, rng)
             else:
@@ -165,9 +183,20 @@ def fitted_priors(estimates, odds, chrom):
     prior = np.zeros(len(odds))
     if not estimates.status.eq('estimated').all():
         raise ValueError('unresolved architecture, see chromosome diagnostics')
+    weights = np.asarray(odds, dtype=float)
+    if (weights.ndim != 1 or not weights.size or not np.isfinite(weights).all()
+            or weights.min() <= 0):
+        raise ValueError('expected positive finite relative odds')
+    # Binary annotations often yield many copies of the same odds.
+    # Factor once across chromosomes and retain the original reduction order.
+    logw, inverse = np.log(weights), None
+    if np.unique(logw[:1024]).size <= len(logw[:1024]) // 2:
+        levels, index = np.unique(logw, return_inverse=True)
+        if len(levels) <= len(logw) // 2:
+            logw, inverse = levels, index.reshape(-1)
     for key, estimate in estimates.iterrows():
         keep = chrom == key
-        prior[keep] = inclusion_prior(odds, estimate.fraction)[keep]
+        prior[keep] = _intercept(logw, estimate.fraction, inverse)[keep]
     if (prior == 0).any():
         raise ValueError('missing chromosome estimate')
     return prior
