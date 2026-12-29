@@ -22,3 +22,4 @@ residual updates and agreement with Gaussian enumeration under high LD.
 Run scripts.test_diffuse_information after changing score mode. Verify
 full-coverage equivalence, unequal marker information in all moves,
 ID alignment and direct enumeration under the raw cohort likelihood.
+For runtime changes compare seeded probabilities, effects and chain ranges, including exits from active sites. Compare chromosome-specific priors to unfactored bisection for repeated and continuous odds.
