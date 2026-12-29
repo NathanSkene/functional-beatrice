@@ -25,3 +25,8 @@ Run scripts.test_diffuse_information after changing score mode. Verify
 full-coverage equivalence, unequal marker information in all moves,
 ID alignment and direct enumeration under the raw cohort likelihood.
 For runtime changes compare seeded probabilities, effects and chain ranges, including exits from active sites. Compare chromosome-specific priors to unfactored bisection for repeated and continuous odds.
+For changes to either single-site backend, build the extension and run
+scripts.test_diffuse_sweep plus all diffuse tests with BEATRICE_SWEEP set
+to each backend. Check residuals and generator state after each sweep,
+including removals and unequal information. Preserve strict floating-point
+compilation. Keep generated C code, compiled modules and builds outside Git.

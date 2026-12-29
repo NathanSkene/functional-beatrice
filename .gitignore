@@ -10,3 +10,7 @@ results/
 examples/data/
 examples/results_single/
 examples/results_joint/
+
+# Optional local sampler extension
+/build/
+/scripts/_sweep*.so

@@ -1,5 +1,6 @@
 """Uncapped RSS spike-and-slab inference conditional on external architecture inputs."""
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -81,6 +82,49 @@ def _relocate(u, residual, r, base, k, rng):
     residual[rows] -= effect[:, None]*r[rows, new]
 
 
+def _python_sweep(order, u, residual, r, base, k, p_sum, b_sum, rng, collect):
+    """Apply the single-site conditionals in order, updating the residual immediately."""
+    for j in order:
+        x = residual[:, j] + u[:, j]
+        mu = k[:, j]*x
+        logit = base[:, j]+.5*x*mu
+        p = np.exp(-np.logaddexp(0., -logit))
+        if collect:
+            p_sum[:, j] += p
+            b_sum[:, j] += p*mu
+        # Most sites have no coefficient before or after the draw.
+        # Keep the uniform stream and only draw normals for active rows.
+        old = u[:, j]
+        active = (rng.random(len(u)) < p).nonzero()[0]
+        if not active.size:
+            changed = old.nonzero()[0]
+            if changed.size:
+                residual[changed] += r[changed, j]*old[changed, None]
+                old[changed] = 0.
+            continue
+        new = np.zeros(len(u))
+        new[active] = mu[active]+np.sqrt(k[active, j])*rng.normal(size=active.size)
+        delta = new-old
+        changed = delta.nonzero()[0]
+        if changed.size:
+            residual[changed] -= r[changed, j]*delta[changed, None]
+        old[:] = new
+
+
+def _sweep_backend():
+    name = os.environ.get('BEATRICE_SWEEP', 'python')
+    if name == 'python':
+        return _python_sweep
+    if name == 'cython':
+        try:
+            from scripts._sweep import sweep_sites
+        except ImportError as e:
+            raise ImportError('Build the optional sampler with '
+                              'python build_sweep.py build_ext --inplace') from e
+        return sweep_sites
+    raise ValueError('BEATRICE_SWEEP must be python or cython')
+
+
 def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, information=None):
     """Run independent chains over disjoint LD blocks in parallel.
 
@@ -126,36 +170,14 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, inf
         base = np.log(prior)-np.log1p(-prior)-.5*np.log1p(n*slab)
     pip, mean = np.zeros_like(z), np.zeros_like(z)
     low, high = np.ones_like(z), np.zeros_like(z)
+    sweep_sites = _sweep_backend()
     for stream in np.random.SeedSequence(seed).spawn(chains):
         rng = np.random.default_rng(stream)
         u, residual = np.zeros_like(z), z.copy()
         p_sum, b_sum = np.zeros_like(z), np.zeros_like(z)
         for sweep in range(burn+draws):
-            for j in rng.permutation(t.shape[1]):
-                x = residual[:, j] + u[:, j]
-                mu = k[:, j]*x
-                logit = base[:, j]+.5*x*mu
-                p = np.exp(-np.logaddexp(0., -logit))
-                if sweep >= burn:
-                    p_sum[:, j] += p
-                    b_sum[:, j] += p*mu
-                # Most sites have no coefficient before or after the draw.
-                # Keep the uniform stream and only draw normals for active rows.
-                old = u[:, j]
-                active = (rng.random(len(t)) < p).nonzero()[0]
-                if not active.size:
-                    changed = old.nonzero()[0]
-                    if changed.size:
-                        residual[changed] += r[changed, j]*old[changed, None]
-                        old[changed] = 0.
-                    continue
-                new = np.zeros(len(t))
-                new[active] = mu[active]+np.sqrt(k[active, j])*rng.normal(size=active.size)
-                delta = new-old
-                changed = delta.nonzero()[0]
-                if changed.size:
-                    residual[changed] -= r[changed, j]*delta[changed, None]
-                old[:] = new
+            sweep_sites(rng.permutation(t.shape[1]), u, residual, r, base, k, p_sum, b_sum,
+                        rng, sweep >= burn)
             if sweep % 2:
                 refresh(u, residual, r, z, base, k, rng)
             else:
