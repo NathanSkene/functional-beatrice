@@ -178,8 +178,8 @@ def read_ld(row, m):
     return ld
 
 
-def fitted_priors(estimates, odds, chrom):
-    """Recenter across all marker annotations, then keep each target slice."""
+def fitted_priors(estimates, odds, chrom, *, fold_odds=False):
+    """Use global centring for external odds, fold-local centring for cross-fits."""
     prior = np.zeros(len(odds))
     if not estimates.status.eq('estimated').all():
         raise ValueError('unresolved architecture, see chromosome diagnostics')
@@ -187,6 +187,17 @@ def fitted_priors(estimates, odds, chrom):
     if (weights.ndim != 1 or not weights.size or not np.isfinite(weights).all()
             or weights.min() <= 0):
         raise ValueError('expected positive finite relative odds')
+    if fold_odds:
+        # The weights for other chromosomes may have been learned from the
+        # target statistics. Never include those weights in its intercept.
+        chrom = np.asarray(chrom)
+        if (chrom.shape != weights.shape or not estimates.index.is_unique or
+                set(chrom) != set(estimates.index)):
+            raise ValueError('one estimate per chromosome required')
+        for key, rate in estimates.fraction.items():
+            keep = chrom == key
+            prior[keep] = inclusion_prior(weights[keep], rate)
+        return prior
     # Binary annotations often yield many copies of the same odds.
     # Factor once across chromosomes and retain the original reduction order.
     logw, inverse = np.log(weights), None
@@ -203,7 +214,7 @@ def fitted_priors(estimates, odds, chrom):
 
 
 def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
-        estimate=None):
+        estimate=None, *, fold_odds=False):
     """Use the genome_pairs manifest with flat or exported functional odds."""
     df = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
     cols = 'z LD annot target N chrom df'.split()
@@ -213,6 +224,8 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
     if (list(df) not in (cols, cols+['odds']) or df.empty or (df == '').any().any()
             or batch < 1):
         raise ValueError('invalid manifest, variance budget or batch size')
+    if fold_odds and ('odds' not in df or df.chrom.nunique() < 2):
+        raise ValueError('fold odds require odds files and multiple chromosomes')
     if estimate is None:
         if fraction is None or budget is None or not 0 < budget < 1:
             raise ValueError('supply both fraction and budget or use estimate')
@@ -252,7 +265,13 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         data.append((row, z, odds))
     odds = np.concatenate([d[2] for d in data])
     if estimate is None:
-        prior = inclusion_prior(odds, fraction)
+        if fold_odds:
+            chrom = np.repeat(df.chrom.to_numpy(), [len(d[1]) for d in data])
+            fixed = pd.DataFrame(dict(status='estimated', fraction=fraction),
+                                 index=df.chrom.unique())
+            prior = fitted_priors(fixed, odds, chrom, fold_odds=True)
+        else:
+            prior = inclusion_prior(odds, fraction)
         params = {c: (fraction, budget) for c in df.chrom}
     else:
         by_chrom = {}
@@ -263,7 +282,7 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         estimates = cross_fit(by_chrom, int(df.df.iloc[0]))
         estimates.to_csv(estimate, mode='x')
         chrom = np.repeat(df.chrom.to_numpy(), [len(d[1]) for d in data])
-        prior = fitted_priors(estimates, odds, chrom)
+        prior = fitted_priors(estimates, odds, chrom, fold_odds=fold_odds)
         params = {c: (e.fraction, e.budget) for c, e in estimates.iterrows()}
     outputs, offset = [], 0
     seeds = np.random.SeedSequence(seed).spawn((len(data)+batch-1)//batch)
@@ -296,7 +315,8 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         pd.DataFrame([dict(fraction=fraction, variance_budget=budget, slab=slab, seed=seed,
                            chains=chains, burn=burn, draws=draws, batch=batch,
                            score_information=score_mode, prior_mass=frame.prior.sum(), posterior_mass=frame.pip.sum(),
-                           max_chain_range=frame.chain_range.max())]).to_csv(
+                           max_chain_range=frame.chain_range.max(),
+                           **({'odds_scope': 'chromosome'} if fold_odds else {}))]).to_csv(
                                dest/'diffuse_settings.csv', index=False)
 
 
@@ -306,9 +326,11 @@ if __name__ == '__main__':
     cli.add_argument('--fraction', type=float)
     cli.add_argument('--budget', type=float)
     cli.add_argument('--estimate', metavar='DIAGNOSTICS_CSV')
+    cli.add_argument('--fold-odds', action='store_true',
+                     help='centre cross-fitted relative odds within each target chromosome')
     cli.add_argument('--seed', required=True, type=int)
     for name, default in [('chains', 4), ('burn', 60), ('draws', 120), ('batch', 64)]:
         cli.add_argument('--'+name, type=int, default=default)
     args = cli.parse_args()
     run(args.manifest, args.fraction, args.budget, args.seed, args.chains, args.burn,
-        args.draws, args.batch, args.estimate)
+        args.draws, args.batch, args.estimate, fold_odds=args.fold_odds)

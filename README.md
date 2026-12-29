@@ -305,8 +305,8 @@ blocks when a two-effect limit would exclude plausible configurations.
 Use either extended genome manifest above, with new, empty target directories.
 The optional odds file supplies **relative** functional odds in marker order.
 Omitting it gives a flat prior. This command does no neural training. Use
-independently trained or cross-fitted weights to avoid counting the same
-phenotype twice. The annotation files are checked for alignment only.
+independently trained weights or the cross-fitting procedure below to
+avoid counting the same phenotype twice. The annotation files are checked for alignment only.
 Check the order and allele orientation of unlabeled LD matrices independently.
 
 In fixed mode both architecture inputs are required. The example values illustrate the
@@ -347,6 +347,29 @@ Never combine conditional PIPs across different assumptions as if they
 came from one calibrated model.
 
     python -m unittest scripts.test_diffuse
+
+### Cross-fitted odds
+
+When separate models supply odds for held-out chromosomes, pass
+`--fold-odds` as well as an odds file per block. For a target chromosome
+the program fits the intercept using all its markers, across blocks.
+Their mean prior probability equals the fixed fraction or that target's
+estimate. Other chromosomes' odds cannot change this intercept. This
+removes between-chromosome differences in mean enrichment and changes
+the prior model. Record the option before fitting. Each settings file
+records `odds_scope=chromosome` in this mode.
+
+Every stage that *learns* the target weights must exclude its phenotypes,
+including nuisance or scale estimation. The flag cannot verify that
+condition or repair upstream leakage. A chromosome label identifies a
+whole fold and must be consistent across the manifest. Fold isolation
+applies to prior probabilities. Batched Monte Carlo draws can still share
+a random stream, and a failed architecture check still declines the scan.
+
+The default centres over the entire genome for externally fixed odds.
+Combining weights learned on different folds under that default can feed
+target signals back through weights on other chromosomes. Do not describe
+such a fit as independent chromosome cross-fitting.
 
 ### Estimating the architecture from other chromosomes
 
