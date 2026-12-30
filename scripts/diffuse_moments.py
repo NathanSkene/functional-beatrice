@@ -27,8 +27,10 @@ def solve_moments(stats, n):
     return np.array([a/n, (s4-a*a*l22)/l4])
 
 
-def cross_fit(by_chrom, df):
+def cross_fit(by_chrom, df, *, fourth_ratio=1.):
     """Fit only on other chromosomes. Require stable interior estimates."""
+    if not np.isfinite(fourth_ratio) or fourth_ratio < 1:
+        raise ValueError('fourth moment factor must be finite and at least one')
     if len(by_chrom) < 4 or not np.isfinite(df) or df < 1:
         raise ValueError('need at least four chromosomes and common df')
     x = np.array(list(by_chrom.values()), dtype=float)
@@ -47,7 +49,17 @@ def cross_fit(by_chrom, df):
         ok = (3*se_v < v < 1/m and b > 3*se_b and (jk > 0).all()
               and (jk[:, 0]*m < 1).all())
         fraction = (n*v)**2 / ((n*v)**2+b) if ok else np.nan
+        # Mixtures have b = (nv)^2 * (fourth_ratio / q - 1).
+        # Keep all the original signal checks and require an interior
+        # fraction on the training sample and all jackknife deletions.
+        extra = {}
+        if fourth_ratio > 1:
+            delta = fourth_ratio-1
+            ok = (ok and b > delta*(n*v)**2 and
+                  (jk[:, 1] > delta*(n*jk[:, 0])**2).all())
+            extra = dict(effective_fraction=fraction, fourth_ratio=fourth_ratio)
+            fraction = fraction*fourth_ratio if ok else np.nan
         rows.append(dict(chrom=chrom, status='estimated' if ok else 'unresolved',
                          budget=m*v, budget_se=m*se_v, cumulant_scale=b,
-                         cumulant_se=se_b, fraction=fraction))
+                         cumulant_se=se_b, fraction=fraction, **extra))
     return pd.DataFrame(rows).set_index('chrom')
