@@ -408,6 +408,44 @@ may lie outside the parameter space when information is weak.
 
     python -m unittest scripts.test_diffuse_estimation
 
+### Experimental sensitivity to two effect sizes
+
+A single Gaussian slab estimates an *effective* fraction. With many
+small effects and a few large ones this can be substantially below
+the fraction of nonzero effects. To test a fixed alternative, append
+`--mixture P_WIDE VAR_RATIO` to a diffuse command. Choose both values
+from independent evidence before fitting. The default is unchanged.
+This setting has no effect on the neural or pair models.
+
+Conditional on inclusion, the wide Gaussian has probability p in (0,1).
+Its variance is r times the narrow variance, with r ≥ 1. Both are centred
+at zero. For a mean slab variance S = V/(Mq), the narrow variance is
+S/(1−p+pr). With a supplied fraction q and budget V these values are
+used directly. With `--estimate`, define
+
+    F = (1−p + pr²) / (1−p + pr)²
+    b = a²(F/q − 1)
+    q = F a²/(a² + b)
+
+For r > 1 the diagnostics include effective_fraction (the one-slab
+quantity q/F when estimable) and fourth_ratio (F). A mixture fit also
+records wide_probability and variance_ratio. The reported slab is the
+mean variance given inclusion. All previous signal checks still apply.
+An implied fraction outside (0,1) on a fold or training deletion also
+prevents fitting. Two moments cannot identify both shape inputs, q and
+V together. The formula assumes independent, homogeneous effects.
+Misspecified enrichment, LD or mixture shape can bias these estimates.
+
+At each sweep, redraw the variance label independently for each
+excluded site from its prior and for each active site conditional on
+its effect using the two normal densities. All moves within the sweep
+condition on those labels. A variance ratio of one uses the original
+draw sequence. Check chain agreement and repeat sensitivity analyses
+with a declared budget. A wider component can increase mixing time.
+Do not choose a shape from the performance of a test scan.
+
+    python -m unittest scripts.test_diffuse_mixture
+
 ### Unequal coverage in Gaussian meta-analysis
 
 For independently sampled cohorts with known coverage and shared LD,

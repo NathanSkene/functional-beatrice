@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scripts.diffuse_move import refresh
+from scripts.diffuse_mixture import Components, fourth_moment_ratio
 from scripts.diffuse_moments import moments, cross_fit
 
 
@@ -125,7 +126,8 @@ def _sweep_backend():
     raise ValueError('BEATRICE_SWEEP must be python or cython')
 
 
-def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, information=None):
+def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, information=None,
+              mixture=None):
     """Run independent chains over disjoint LD blocks in parallel.
 
     t and prior have shape (blocks, markers), with prior=0 only for zero
@@ -133,6 +135,8 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, inf
     variance on standardized residual genotypes. df is one value per block.
     With information, t holds Gaussian score statistics, LD is the
     normalized information matrix and information holds its raw diagonal.
+    Optional mixture=(wide_probability, variance_ratio) preserves slab
+    as the mean effect variance conditional on inclusion.
     """
     t, prior = np.asarray(t, float), np.asarray(prior, float)
     df, ld = np.asarray(df, float), np.asarray(ld)
@@ -167,7 +171,11 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, inf
     # given inclusion is k. Its conditional mean is k times the partial z.
     k = n*slab/(1+n*slab)
     with np.errstate(divide='ignore'):
-        base = np.log(prior)-np.log1p(-prior)-.5*np.log1p(n*slab)
+        odds = np.log(prior)-np.log1p(-prior)
+        base = odds-.5*np.log1p(n*slab)
+    fourth_moment_ratio(mixture)
+    components = (Components(mixture, n*slab, odds)
+                  if mixture is not None and mixture[1] != 1 else None)
     pip, mean = np.zeros_like(z), np.zeros_like(z)
     low, high = np.ones_like(z), np.zeros_like(z)
     sweep_sites = _sweep_backend()
@@ -176,6 +184,9 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, inf
         u, residual = np.zeros_like(z), z.copy()
         p_sum, b_sum = np.zeros_like(z), np.zeros_like(z)
         for sweep in range(burn+draws):
+            if components is not None:
+                # Condition every transition in this sweep on the same labels.
+                base, k = components.draw(u, rng)
             sweep_sites(rng.permutation(t.shape[1]), u, residual, r, base, k, p_sum, b_sum,
                         rng, sweep >= burn)
             if sweep % 2:
@@ -236,8 +247,9 @@ def fitted_priors(estimates, odds, chrom, *, fold_odds=False):
 
 
 def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
-        estimate=None, *, fold_odds=False):
+        estimate=None, *, fold_odds=False, mixture=None):
     """Use the genome_pairs manifest with flat or exported functional odds."""
+    factor = fourth_moment_ratio(mixture)
     df = pd.read_csv(path, sep='\t', dtype=str, keep_default_na=False)
     cols = 'z LD annot target N chrom df'.split()
     score_mode = 'information' in df
@@ -301,7 +313,9 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
             ld = check_ld(read_ld(row, len(z)))
             block = moments(z[1].to_numpy(float), ld, int(row.df), info.get(row.target))
             by_chrom[row.chrom] = by_chrom.get(row.chrom, 0) + block
-        estimates = cross_fit(by_chrom, int(df.df.iloc[0]))
+        estimates = cross_fit(by_chrom, int(df.df.iloc[0]), fourth_ratio=factor)
+        if mixture is not None:
+            estimates['wide_probability'], estimates['variance_ratio'] = mixture
         estimates.to_csv(estimate, mode='x')
         chrom = np.repeat(df.chrom.to_numpy(), [len(d[1]) for d in data])
         prior = fitted_priors(estimates, odds, chrom, fold_odds=fold_odds)
@@ -325,7 +339,7 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
         slab = np.array([v/(q*len(odds)) for q, v in settings])
         p, b, spread = fit_batch(t, r, prob, [int(d[0].df) for d in part], slab,
                                  seed=stream.generate_state(4), chains=chains, burn=burn,
-                                 draws=draws, information=diagonal)
+                                 draws=draws, information=diagonal, mixture=mixture)
         for j, (row, z, _) in enumerate(part):
             m = len(z)
             frame = pd.DataFrame(dict(variant_names=z[0], prior=prob[j, :m], pip=p[j, :m],
@@ -338,6 +352,8 @@ def run(path, fraction, budget, seed, chains=4, burn=60, draws=120, batch=64,
                            chains=chains, burn=burn, draws=draws, batch=batch,
                            score_information=score_mode, prior_mass=frame.prior.sum(), posterior_mass=frame.pip.sum(),
                            max_chain_range=frame.chain_range.max(),
+                           **(dict(wide_probability=mixture[0], variance_ratio=mixture[1])
+                              if mixture is not None else {}),
                            **({'odds_scope': 'chromosome'} if fold_odds else {}))]).to_csv(
                                dest/'diffuse_settings.csv', index=False)
 
@@ -350,9 +366,11 @@ if __name__ == '__main__':
     cli.add_argument('--estimate', metavar='DIAGNOSTICS_CSV')
     cli.add_argument('--fold-odds', action='store_true',
                      help='centre cross-fitted relative odds within each target chromosome')
+    cli.add_argument('--mixture', nargs=2, type=float, metavar=('P_WIDE', 'VAR_RATIO'),
+                     help='experimental fixed two-scale alternative for nonzero effects')
     cli.add_argument('--seed', required=True, type=int)
     for name, default in [('chains', 4), ('burn', 60), ('draws', 120), ('batch', 64)]:
         cli.add_argument('--'+name, type=int, default=default)
     args = cli.parse_args()
     run(args.manifest, args.fraction, args.budget, args.seed, args.chains, args.burn,
-        args.draws, args.batch, args.estimate, fold_odds=args.fold_odds)
+        args.draws, args.batch, args.estimate, fold_odds=args.fold_odds, mixture=args.mixture)

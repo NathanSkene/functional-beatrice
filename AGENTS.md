@@ -30,3 +30,7 @@ scripts.test_diffuse_sweep plus all diffuse tests with BEATRICE_SWEEP set
 to each backend. Check residuals and generator state after each sweep,
 including removals and unequal information. Preserve strict floating-point
 compilation. Keep generated C code, compiled modules and builds outside Git.
+For two-scale sensitivity run scripts.test_diffuse_mixture on both
+backends. Check direct enumeration, ratio-one identity, the moment
+rescaling and boundary refusals. Fix both shape inputs externally
+before fitting. Include the one-slab control and every refusal.
