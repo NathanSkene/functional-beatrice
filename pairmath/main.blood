@@ -1,0 +1,40 @@
+namespace pairmath
+
+/// Fused arithmetic prefix of the Gaussian pair likelihood.
+/// No system calls, mutable state or external numerical libraries.
+@export("pair_terms")
+pub fn pair_terms(z: [f64], r: [f64], s: f64, mut det: [f64], mut quad: [f64]) -> u8 {
+    let n = z.len()
+    if n == 0 || n > r.len() / n || n*n != r.len() ||
+       det.len() != r.len() || quad.len() != r.len() || !(s > 0.0) {
+        return 0
+    }
+    let d = 1.0 + s
+    let i: u64 = 0
+    while i < n {
+        let a = z[i]
+        let j: u64 = 0
+        while j < n {
+            let b = z[j]
+            let at = i*n+j
+            let off = s*r[at]
+            let scale = (d-off)*(d+off)
+            det[at] = scale
+            quad[at] = s * (d*(a*a+b*b) - (2.0*off)*(a*b)) / scale
+            j += 1
+        }
+        i += 1
+    }
+    1
+}
+
+test "two sites with a negative correlation" {
+    let det = [0.0f64, 0.0, 0.0, 0.0]
+    let q = [0.0f64, 0.0, 0.0, 0.0]
+    let x = [1.0f64, 2.0]
+    let m = [1.0f64, -0.5, -0.5, 1.0]
+    assert pair_terms(x, m, 2.0, mut det, mut q) == 1
+    assert det[0] == 5.0 && det[1] == 8.0 && det[2] == 8.0 && det[3] == 5.0
+    assert q[1] == 4.75 && q[2] == 4.75
+    assert pair_terms(x, [1.0], 1.0, mut det, mut q) == 0
+}

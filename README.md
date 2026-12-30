@@ -264,6 +264,35 @@ Tests include independent multivariate normal enumeration, chromosome
 isolation, correlated and tied markers, sign flips, input alignment, invalid
 LD, a null model and unselected-variant gradients.
 
+### Matched annotation comparisons and optional Blood kernel
+
+For a matched block, evaluate the LD checks and likelihood once. The two
+results keep separate prior weights and prior normalizers. Supply positive
+relative neural odds in the same variant order as the summary statistics.
+
+    from scripts.genome_posterior import paired_evidence
+    neural, mixture = paired_evidence(z, ld, annotations, n, df, relative_odds=odds)
+
+Build each chromosome-held-out prior from its own evidence. Any reuse of
+training data by the network must still be disclosed. The statistical
+model and two-effect cap are the same as in `evidence`.
+
+NumPy is the default for all sparse comparisons. The optional Blood
+kernel computes the pair determinants and quadratic forms in double
+precision. Logarithms, rescaling, null mass and prior integration use
+the existing NumPy code. Scales with a scalar type other than Python
+float or NumPy float64 retain NumPy arithmetic to preserve rounding.
+To test on macOS with Blood 0.0.26, run
+
+    (cd pairmath && blood check && blood test && blood lint && BLOOD_CPU=native blood build pairmath --opt 3 --emit cdylib -o pairmath.dylib)
+    BEATRICE_PAIRS=blood python -m unittest scripts.test_pair_terms scripts.test_genome_posterior scripts.test_effect_grid
+
+On Linux use the filename `pairmath.so`. Build locally on each target,
+use a trusted checkout and keep the NumPy default unless all checks pass.
+The native code is experimental. A missing library during native execution or an unknown
+backend raises an error. Set `BEATRICE_PAIRS=blood` for the desired run
+and record the backend and compiler version with the results.
+
 ### Uncertain effect sizes in genome mode
 
 The fixed Gaussian effect variance can strongly influence the inferred
