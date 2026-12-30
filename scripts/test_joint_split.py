@@ -1,6 +1,7 @@
 """Check the joint backward pass against independent slices on synthetic data."""
 import contextlib
 import io
+from itertools import product
 import os
 from pathlib import Path
 import tempfile
@@ -20,7 +21,7 @@ def slices(probabilities, logits, sizes):
             tuple(logits[i:j] if logits is not None else None for i, j in bounds))
 
 
-def train(directory, head, mass, full_kl):
+def train(directory, head, mass, full_kl, intercept):
     rng = np.random.default_rng(32)
     regions = []
     for i, width in enumerate([13, 57, 21]):
@@ -46,6 +47,7 @@ def train(directory, head, mass, full_kl):
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             jt.run_joint(dict(
                 regions=regions, prior_head=head, prior_mass=mass, full_kl=full_kl,
+                prior_intercept=intercept,
                 NN=[10, 20, 10], prior_neural_network=[8, 12], MCMC_samples=1,
                 max_iter=3, sigma_sq=.0899, temp_lower_bound=.01, sparse_concrete=51,
                 gamma=.1, prior_regularisation=.1255, lambda_l1=.1223, hierarchy_M=10.15,
@@ -63,13 +65,14 @@ class JointSplit(unittest.TestCase):
         self.assertEqual([a.tolist() for a in actual], [[0.], [1., 2.], [3., 4., 5., 6.]])
 
     def test_uneven_regions(self):
-        for head in ('linear', 'lassonet'):
-            for mass in (0., 1.):
-                with self.subTest(head=head, mass=mass):
+        for head, mass, kl in product(('linear', 'lassonet'), (0., 1.), (False, True)):
+            use_intercept = head == 'lassonet' and mass == 0.
+            for intercept in ((False, True) if use_intercept else (False,)):
+                with self.subTest(head=head, mass=mass, full_kl=kl, intercept=intercept):
                     with tempfile.TemporaryDirectory() as tmp, patch.object(jt, '_split_prior', slices):
-                        reference = train(tmp, head, mass, bool(mass))
+                        reference = train(tmp, head, mass, kl, intercept)
                     with tempfile.TemporaryDirectory() as tmp:
-                        actual = train(tmp, head, mass, bool(mass))
+                        actual = train(tmp, head, mass, kl, intercept)
                     self.assertEqual(len(actual[0]), 4)
                     self.assertTrue(all(actual[0]))
                     torch.testing.assert_close(actual[:2], reference[:2], rtol=0, atol=0)
