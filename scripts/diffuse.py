@@ -55,7 +55,7 @@ def check_ld(ld):
     return r
 
 
-def _relocate(u, residual, r, base, k, rng):
+def _relocate(u, residual, r, base, k, rng, components=None):
     """Refresh one uniformly chosen active effect per nonempty block.
 
     Augment the state with one marked active index. Given the remaining
@@ -71,13 +71,25 @@ def _relocate(u, residual, r, base, k, rng):
     residual[rows] += u[rows, old, None] * r[rows, old]
     u[rows, old] = 0.
     partial = residual[rows]
-    weights = base[rows] + .5*k[rows]*partial**2
-    weights[u[rows] != 0] = -np.inf
+    occupied = u[rows] != 0
+    if components is None:
+        weights = base[rows] + .5*k[rows]*partial**2
+        weights[occupied] = -np.inf
+    else:
+        # Forget labels before this final move. Conditioning on the old
+        # labels would rarely allow a wide effect to move to a close proxy.
+        # Each candidate location contributes two integrated likelihoods.
+        weights = components.location_weights(rows, partial, occupied)
     weights -= weights.max(axis=1, keepdims=True)
     cdf = np.cumsum(np.exp(weights), axis=1)
     cdf /= cdf[:, -1:]
     new = (cdf <= rng.random((len(rows), 1))).sum(axis=1)
-    var = k[rows, new]
+    if components is None:
+        var = k[rows, new]
+    else:
+        label, new = np.divmod(new, u.shape[1])
+        wide, narrow = components.k
+        var = np.where(label == 0, wide[rows, new], narrow[rows, new])
     effect = var*residual[rows, new]+np.sqrt(var)*rng.normal(size=len(rows))
     u[rows, new] = effect
     residual[rows] -= effect[:, None]*r[rows, new]
@@ -185,14 +197,15 @@ def fit_batch(t, ld, prior, df, slab, *, seed, chains=4, burn=60, draws=120, inf
         p_sum, b_sum = np.zeros_like(z), np.zeros_like(z)
         for sweep in range(burn+draws):
             if components is not None:
-                # Condition every transition in this sweep on the same labels.
+                # The site sweep and joint refresh condition on labels.
+                # Relocation marginalises them before the next redraw.
                 base, k = components.draw(u, rng)
             sweep_sites(rng.permutation(t.shape[1]), u, residual, r, base, k, p_sum, b_sum,
                         rng, sweep >= burn)
             if sweep % 2:
                 refresh(u, residual, r, z, base, k, rng)
             else:
-                _relocate(u, residual, r, base, k, rng)
+                _relocate(u, residual, r, base, k, rng, components)
         avg = p_sum/draws
         low = np.minimum(low, avg)
         high = np.maximum(high, avg)

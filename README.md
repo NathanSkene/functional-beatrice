@@ -438,8 +438,11 @@ Misspecified enrichment, LD or mixture shape can bias these estimates.
 
 At each sweep, redraw the variance label independently for each
 excluded site from its prior and for each active site conditional on
-its effect using the two normal densities. All moves within the sweep
-condition on those labels. A variance ratio of one uses the original
+its effect using the two normal densities. Single-site updates and the
+joint block refresh condition on those labels. The alternate relocation
+move integrates over both variance labels at every available site to
+help effects move between close proxies. Its new coefficient uses the
+sampled component. A variance ratio of one uses the original
 draw sequence. Check chain agreement and repeat sensitivity analyses
 with a declared budget. A wider component can increase mixing time.
 Do not choose a shape from the performance of a test scan.

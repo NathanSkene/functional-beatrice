@@ -103,3 +103,45 @@ class TestScale(unittest.TestCase):
         self.assertLess(legacy.loc[0, 'fraction']*2, 1.)
         fit = cross_fit(data, 998, fourth_ratio=2.)
         self.assertTrue(fit.status.eq('unresolved').all())
+
+
+class TestJointLocation(unittest.TestCase):
+    def test_draws_include_both_labels_and_proxies(self):
+        from scripts.diffuse import _relocate
+        from scripts.diffuse_mixture import Components
+
+        # Condition on one active site. Compare one transition from
+        # site zero with the exact posterior given that count.
+        rng = np.random.default_rng(773)
+        count = 30000
+        z = np.array([4., 3.95, 0.])
+        ld = np.array([[1., .996, 0.], [.996, 1., 0.], [0., 0., 1.]])
+        info = np.array([210., 370., 1.])
+        odds = np.array([.07, .13, 0.])
+        p, ratio, small = .06, 51., .0008
+        variance = small*(1-p+p*ratio)
+        matrix = np.broadcast_to(ld, (count, 3, 3))
+        u = np.zeros((count, 3))
+        u[:, 0] = 3.
+        residual = z - 3*ld[0] + np.zeros_like(u)
+        with np.errstate(divide='ignore'):
+            comp = Components((p, ratio), np.broadcast_to(info*variance, u.shape),
+                              np.broadcast_to(np.log(odds), u.shape))
+        # The move must not depend on the previous label allocation.
+        _relocate(u, residual, matrix, None, None, rng, comp)
+        np.testing.assert_allclose(residual, z-u @ ld, atol=1.e-12)
+        self.assertTrue(((u != 0).sum(1) == 1).all())
+        self.assertFalse(u[:, 2].any())
+
+        prob, first, total = np.zeros(3), np.zeros(3), 0.
+        for j in [0, 1]:
+            for mass, var in [(1-p, small), (p, small*ratio)]:
+                column = ld[:, j]
+                cov = ld + info[j]*var*np.outer(column, column)
+                solved = np.linalg.solve(cov, z)
+                w = mass*odds[j]*np.exp(-.5*(z @ solved))/np.sqrt(np.linalg.det(cov))
+                prob[j] += w
+                first[j] += w*var*info[j]*(column @ solved)
+                total += w
+        np.testing.assert_allclose((u != 0).mean(0), prob/total, atol=.012, rtol=0)
+        np.testing.assert_allclose(u.mean(0), first/total, atol=.055, rtol=0)

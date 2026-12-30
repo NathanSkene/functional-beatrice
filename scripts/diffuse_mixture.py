@@ -42,3 +42,12 @@ class Components:
         logits = self.log_ratio+self.contrast*np.square(u[active])/self.small[active]
         wide[active] = uniforms[active] < np.exp(-np.logaddexp(0., -logits))
         return np.where(wide, *self.base), np.where(wide, *self.k)
+
+    def location_weights(self, rows, partial, occupied):
+        """Log weights for a joint draw of component and location."""
+        scores = []
+        for base, k, mass in zip(self.base, self.k, (self.p, 1-self.p)):
+            value = np.log(mass)+base[rows]+.5*k[rows]*partial**2
+            value[occupied] = -np.inf
+            scores.append(value)
+        return np.concatenate(scores, axis=1)

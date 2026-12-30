@@ -34,3 +34,5 @@ For two-scale sensitivity run scripts.test_diffuse_mixture on both
 backends. Check direct enumeration, ratio-one identity, the moment
 rescaling and boundary refusals. Fix both shape inputs externally
 before fitting. Include the one-slab control and every refusal.
+Check mixture relocation against direct conditional probabilities,
+effect means and residuals for correlated proxies including padding.
