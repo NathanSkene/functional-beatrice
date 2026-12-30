@@ -26,13 +26,15 @@ def _library():
 def terms(z, r, s):
     """Compute determinant and quadratic term for an already validated block."""
     backend = os.environ.get('BEATRICE_PAIRS', 'numpy')
-    if backend == 'numpy':
+    if backend not in ('numpy', 'blood'):
+        raise ValueError('BEATRICE_PAIRS must be numpy or blood')
+    # NumPy can round 1 + s at the scalar's own precision before multiplying
+    # by a float64 array. The native ABI only implements binary64 arithmetic.
+    if backend == 'numpy' or type(s) not in (float, np.float64):
         d = 1 + s
         off = s * r
         det = (d - off) * (d + off)
         return det, s * (d * np.add.outer(z*z, z*z) - 2 * off * np.outer(z, z)) / det
-    if backend != 'blood':
-        raise ValueError('BEATRICE_PAIRS must be numpy or blood')
 
     import ctypes as c
     z = np.require(z, dtype=np.float64, requirements=['C', 'ALIGNED'])

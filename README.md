@@ -280,14 +280,16 @@ model and two-effect cap are the same as in `evidence`.
 NumPy is the default for all sparse comparisons. The optional Blood
 kernel computes the pair determinants and quadratic forms in double
 precision. Logarithms, rescaling, null mass and prior integration use
-the existing NumPy code. To test on macOS with Blood 0.0.26, run
+the existing NumPy code. Scales with a scalar type other than Python
+float or NumPy float64 retain NumPy arithmetic to preserve rounding.
+To test on macOS with Blood 0.0.26, run
 
     (cd pairmath && blood check && blood test && blood lint && BLOOD_CPU=native blood build pairmath --opt 3 --emit cdylib -o pairmath.dylib)
     BEATRICE_PAIRS=blood python -m unittest scripts.test_pair_terms scripts.test_genome_posterior scripts.test_effect_grid
 
 On Linux use the filename `pairmath.so`. Build locally on each target,
 use a trusted checkout and keep the NumPy default unless all checks pass.
-The native code is experimental. A requested missing library or unknown
+The native code is experimental. A missing library during native execution or an unknown
 backend raises an error. Set `BEATRICE_PAIRS=blood` for the desired run
 and record the backend and compiler version with the results.
 

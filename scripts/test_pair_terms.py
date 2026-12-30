@@ -34,6 +34,15 @@ class PairTerms(unittest.TestCase):
                         self.assertEqual(np.asarray(getattr(a, field)).tobytes(),
                                          np.asarray(getattr(b, field)).tobytes())
 
+    def test_scale_precision(self):
+        args = ([1., 2.], [[1., .999], [.999, 1.]], [[0], [0]], 478)
+        for df, sigma in ((448, np.float32(.00001)), (np.float32(448), .0899)):
+            with patch.dict(os.environ, BEATRICE_PAIRS='numpy'):
+                expected = evidence(*args, df, sigma)
+            with patch.dict(os.environ, BEATRICE_PAIRS='blood'):
+                actual = evidence(*args, df, sigma)
+            self.assertEqual(actual.pairs.tobytes(), expected.pairs.tobytes())
+
     def test_invalid_inputs(self):
         args = np.ones(2), np.eye(2), np.ones((2, 1)), 20, 18
         for odds in (None, [1.], [0., 1.], [1., np.nan]):
