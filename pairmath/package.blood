@@ -1,0 +1,5 @@
+Package {
+    name: "pairmath"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["pair_terms"] }
+}

@@ -36,3 +36,6 @@ rescaling and boundary refusals. Fix both shape inputs externally
 before fitting. Include the one-slab control and every refusal.
 Check mixture relocation against direct conditional probabilities,
 effect means and residuals for correlated proxies including padding.
+Run scripts.test_pair_terms and scripts.test_genome_posterior on CPU with
+NumPy and a locally built Blood library after pair arithmetic changes.
+Compare both priors against separate NumPy evaluations. Never ship binaries.

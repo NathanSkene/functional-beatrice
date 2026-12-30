@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from scripts.pair_terms import terms
+
 
 # Odds, not a required positive count. Equal mass per grid point, including zero.
 RATES = np.r_[0., np.logspace(-8, -2, 13)]
@@ -52,6 +54,18 @@ def evidence(z, ld, annotations, n, df, sigma_sq=.0899, relative_odds=None):
     The residual subspace has df+1 dimensions. Use the same RSS convention
     as the original N-2 adjustment, with effective sample size df+2.
     """
+    return _aggregate(*_likelihood(z, ld, annotations, n, df, sigma_sq), relative_odds)
+
+
+def paired_evidence(z, ld, annotations, n, df, sigma_sq=.0899, *, relative_odds):
+    """Return neural and annotation-mixture evidence for the same block, in order."""
+    if relative_odds is None:
+        raise ValueError('paired evidence requires neural odds')
+    likelihood = _likelihood(z, ld, annotations, n, df, sigma_sq)
+    return _aggregate(*likelihood, relative_odds), _aggregate(*likelihood, None)
+
+
+def _likelihood(z, ld, annotations, n, df, sigma_sq):
     z, r, x = (np.asarray(a, dtype=float) for a in (z, ld, annotations))
     if (z.ndim != 1 or not z.size or r.shape != (z.size, z.size) or x.ndim != 2
             or x.shape[0] != z.size or not x.shape[1] or not (0 < df <= n-2)
@@ -70,20 +84,22 @@ def evidence(z, ld, annotations, n, df, sigma_sq=.0899, relative_odds=None):
     # For C, log BF = (s z_C' (I+sR_CC)^-1 z_C - log det(I+sR_CC))/2.
     d = 1+s
     one = .5 * (s/d * z**2 - np.log(d))
-    off = s * r
-    det = (d - off) * (d + off)
-    two = .5 * (s * (d * np.add.outer(z*z, z*z) - 2 * off * np.outer(z, z))
-                / det - np.log(det))
+    det, quad = terms(z, r, s)
+    two = .5 * (quad - np.log(det))
     np.fill_diagonal(two, -np.inf)
     scale = max(0., one.max(), two.max())
+    return x, np.exp(one[:, None] - scale), np.exp(two - scale), scale
+
+
+def _aggregate(x, singles, pairs, scale, relative_odds):
     # One flat model and one positive and negative tilt per annotation.
     # No assumption that any particular feature must enrich causal variants.
     if relative_odds is None:
-        w = np.column_stack((np.ones(len(z)), 4.**x, .25**x))
+        w = np.column_stack((np.ones(len(x)), 4.**x, .25**x))
     else:
         # Preserve the fitted neural ranking, replacing only its global scale.
         w = np.asarray(relative_odds, dtype=float)
-        if w.shape != z.shape or not np.isfinite(w).all() or w.min() <= 0:
+        if w.shape != (len(x),) or not np.isfinite(w).all() or w.min() <= 0:
             raise ValueError('invalid relative odds')
         w = w[:, None]
     first = w.sum(0)[:, None]
@@ -91,8 +107,7 @@ def evidence(z, ld, annotations, n, df, sigma_sq=.0899, relative_odds=None):
     # Account for the prior partition after conditioning the Bernoulli
     # product on <=2 effects. Omitting this term favours dense priors.
     normalizer = 1 + first * RATES + second * RATES**2
-    return Evidence(np.exp(one[:, None] - scale) * w,
-                    w * (np.exp(two - scale) @ w), normalizer, scale)
+    return Evidence(singles * w, w * (pairs @ w), normalizer, scale)
 
 
 def held_out_prior(blocks, flat=False):

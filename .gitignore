@@ -14,3 +14,9 @@ examples/results_joint/
 # Optional local sampler extension
 /build/
 /scripts/_sweep*.so
+
+# Optional local Blood build
+/pairmath/out.h
+/pairmath/*.dylib
+/pairmath/*.so
+/pairmath/.blood/
