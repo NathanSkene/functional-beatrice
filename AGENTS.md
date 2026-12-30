@@ -39,3 +39,5 @@ effect means and residuals for correlated proxies including padding.
 Run scripts.test_pair_terms and scripts.test_genome_posterior on CPU with
 NumPy and a locally built Blood library after pair arithmetic changes.
 Compare both priors against separate NumPy evaluations. Never ship binaries.
+For joint training changes run scripts.test_joint_split on CPU. Preserve
+regional anchoring, gradient values, RNG state and per-variant probabilities.
