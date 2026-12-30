@@ -36,3 +36,5 @@ rescaling and boundary refusals. Fix both shape inputs externally
 before fitting. Include the one-slab control and every refusal.
 Check mixture relocation against direct conditional probabilities,
 effect means and residuals for correlated proxies including padding.
+For joint training changes run scripts.test_joint_split on CPU. Preserve
+regional anchoring, gradient values, RNG state and per-variant probabilities.

@@ -630,6 +630,16 @@ def read_ld(path):
     return np.ascontiguousarray(a, dtype=np.float32)
 
 
+def _split_prior(probabilities, logits, sizes):
+    """Keep the anchor local to each region, including the logit softmax.
+
+    Separate slices each scatter a gradient into a genome-sized buffer.
+    Splitting once lets autograd concatenate the disjoint gradients instead.
+    """
+    return (torch.split(probabilities, sizes),
+            torch.split(logits, sizes) if logits is not None else (None,) * len(sizes))
+
+
 def run_joint(options):
     """
     options keys:
@@ -694,13 +704,9 @@ def run_joint(options):
 
     # --- annotations of every region, concatenated ONCE ----------------------
     # The shared head is applied per variant, so evaluating it on the stacked
-    # (sum_r m_r, d) matrix and slicing gives exactly the same p_0 as calling it
-    # per region, with one dispatch per step instead of R. `offs` holds the
-    # split points.
+    # (sum_r m_r, d) matrix preserves region order.
     v_all = torch.cat([r['v'] for r in reg], dim=0)
-    offs, _acc = [], 0
-    for r in reg:
-        offs.append((_acc, _acc + r['bp'])); _acc += r['bp']
+    sizes = [r['bp'] for r in reg]
 
     # --- ONE shared prior head phi ------------------------------------------
     if options['prior_head'] == 'linear':
@@ -731,21 +737,14 @@ def run_joint(options):
         temp = torch.max(temp_lb, gpu_ts(np.exp(-0.0001 * n)))
         opt.zero_grad()
         total = gpu_ts(0.0)
-        # ONE evaluation of the shared head for the whole scenario, then slice.
         _, _, _, p0_all = prior_head(v_all, temp, 1, p0_only=True)
-        # The head sees every region's annotations concatenated, so the
-        # logit must be sliced per region exactly as p0_all is: the
-        # anchor is a PER-REGION budget, and a softmax over the whole
-        # concatenation would instead split one budget across regions.
-        logit_all = getattr(prior_head, 'last_logit', None)
+        priors, logits = _split_prior(p0_all, getattr(prior_head, 'last_logit', None), sizes)
         for i, r in enumerate(reg):
             K_C = min(r['bp'], options['sparse_concrete'])
-            lo, hi = offs[i]
             region_loss, _ = _region_elbo(
                 r['model'],
-                anchor_prior_mass(p0_all[lo:hi], options.get('prior_mass', 0.0),
-                                  logit=(logit_all[lo:hi]
-                                         if logit_all is not None else None)),
+                anchor_prior_mass(priors[i], options.get('prior_mass', 0.0),
+                                  logit=logits[i]),
                 r['S'], r['Z'], r['LD'],
                 temp, n_samples, gpu_ts(sigma_sq), r['N'], K_C, gamma,
                 lambda_reg, r['memo'], full_kl=options.get('full_kl', False))

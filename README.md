@@ -125,6 +125,12 @@ linear in the annotations.
 
 ---
 
+Joint training evaluates the shared prior once per step and splits its
+probabilities and logits at the manifest boundaries. This avoids allocating
+a full gradient per region. Any prior mass constraint still applies
+separately in each region. Run the CPU comparison with
+`BEATRICE_DEVICE=cpu python -m unittest scripts.test_joint_split`.
+
 ## Relationship to fine-mapping-benchmark
 
 The evaluation of this method lives in a separate repository,
